@@ -81,6 +81,39 @@ describe('client bundle', () => {
     expect([...new Set(required)]).toEqual(['react', 'react/jsx-runtime'])
   })
 
+  it('embeds the bundle verbatim, so no line-prefix indent lands inside a string', () => {
+    /**
+     * The envelope must not re-indent the body.
+     *
+     * esbuild prints a `\n` inside a template literal as a REAL newline, so a body
+     * line can be a line INSIDE a runtime string. Prefixing every body line with
+     * two tabs (which the build used to do for looks) therefore injected two tabs
+     * into those strings. It shipped: the Enter continuation template
+     * `` `\n${nextMarker}` `` came out as `` `\n\t\t${nextMarker}` ``, so every
+     * Enter produced a line TWO INDENT LEVELS deeper than the one above it — and
+     * no unit test could see it, because they exercise the source, not the
+     * package.
+     *
+     * Two structural checks, both cheap and both about the shipped bytes:
+     *  - a body line may not start with a tab (esbuild indents with spaces, so a
+     *    tab at column 0 can only come from post-processing);
+     *  - the Enter continuation template still starts with a bare newline.
+     */
+    const source = readBundle()
+    const head = '\t\tvar exports = module.exports;\n'
+    const tail = '\n\t\treturn module.exports;\n'
+    const start = source.indexOf(head)
+    const end = source.lastIndexOf(tail)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const body = source.slice(start + head.length, end)
+    expect(body.length).toBeGreaterThan(1000)
+    expect(body.split('\n').filter((line) => line.startsWith('\t'))).toEqual([])
+    // A newline, then the marker: no whitespace smuggled in between.
+    expect(body).toContain('`\n${nextMarker}`')
+    expect(body).toContain('`\n${prefix2}${marker2}`')
+  })
+
   it('exports the Cordis client plugin contract', () => {
     const plugin = loadBundle().factory(() => REACT_STUB)
     expect(plugin.apply).toBeTypeOf('function')
