@@ -1032,6 +1032,64 @@ describe('indentation contract', () => {
 })
 
 /**
+ * Notes written with TABS.
+ *
+ * A tab is a legal prefix — real notes carry them from pastes and from older
+ * versions of this plugin — but the browser paints a tab at `tab-size`, which
+ * defaults to 8. The editor measured it as `INDENT_WIDTH` (2) columns, so a
+ * `\\t\\t` line PAINTED sixteen columns deep while every measurement called it
+ * four. Enter then continued it at sixteen columns and Tab rewrote it to six,
+ * which is the "indent is one unit off / never aligns" report.
+ *
+ * The contract now: the editor sets `tab-size` to its own step, so a tab PAINTS
+ * one level, and every line it creates is emitted as spaces on that same grid.
+ */
+describe('tab-indented notes', () => {
+  it('paints a tab as one level, so the paint and the measurement agree', () => {
+    // Without this the browser uses tab-size 8 and a `\\t\\t` prefix looks four
+    // times deeper than Tab, Enter and the parser all think it is.
+    expect(EDITOR_CSS).toContain('tab-size: 2;')
+  })
+
+  it('continues a tab-indented item at the same columns, emitted as spaces', () => {
+    render(<Host initial={'\t\t- 整个功能流程'} autoFocus={false} />)
+    select(editor().value.length, editor().value.length)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    // Same four columns; no tab is propagated onto the new line.
+    expect(editor().value).toBe('\t\t- 整个功能流程\n    - ')
+  })
+
+  it('counts a tab up to the next level, matching the CSS tab stop', () => {
+    // `" \\t"` is TWO painted columns (space, then the tab advances to the next
+    // multiple of 2), not three: one level, exactly like `"  "`.
+    render(<Host initial={' \t- a'} autoFocus={false} />)
+    select(editor().value.length, editor().value.length)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe(' \t- a\n  - ')
+  })
+
+  it('moves a tab-indented line onto the space grid by exactly one level', () => {
+    // Before: `\\t\\t` painted 16 columns and Tab replaced it with 6, a ten-column
+    // jump to the LEFT. Now the paint is 4 columns and both directions move 2.
+    render(<Host initial={'\t\t- a'} autoFocus={false} />)
+    select(editor().value.length, editor().value.length)
+    fireEvent.keyDown(editor(), { key: 'Tab' })
+    expect(editor().value).toBe('      - a')
+    fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
+    expect(editor().value).toBe('    - a')
+    fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
+    expect(editor().value).toBe('  - a')
+  })
+
+  it('normalizes a tab prefix when the toolbar applies a marker', () => {
+    render(<Host initial={'\t\tplain'} autoFocus={false} />)
+    select(5, 5)
+    press('无序列表')
+    expect(editor().value).toBe('    - plain')
+  })
+})
+
+/**
  * What Enter does on each kind of line.
  *
  * The rule the parser imposes is that a marker is only a marker at the start of

@@ -344,7 +344,9 @@ function wrapSelection(ctx: EditContext, open: string, close: string): CaretEdit
 function applyHeading(level: number): (ctx: EditContext) => CaretEdit {
   return (ctx) =>
     rewriteLines(ctx.value, ctx.start, ctx.end, (line) => {
-      const indent = leadingSpace(line)
+      // Spaces, so a toolbar action also lands the line on the grid every other
+      // indent is measured on (see `indentSpaces`).
+      const indent = indentSpaces(line)
       return `${indent}${'#'.repeat(level)} ${stripBlockMarker(line)}`
     })
 }
@@ -356,7 +358,7 @@ function applyList(kind: 'bullet' | 'ordered' | 'todo'): (ctx: EditContext) => C
     // half of "1. 2. 3." does not restart it at 1.
     let nextNumber: number | null = null
     return rewriteLines(ctx.value, ctx.start, ctx.end, (line) => {
-      const indent = leadingSpace(line)
+      const indent = indentSpaces(line)
       const body = stripBlockMarker(line)
       if (kind === 'bullet') return `${indent}- ${body}`
       if (kind === 'todo') return `${indent}- [ ] ${body}`
@@ -569,11 +571,39 @@ export const TOOLBAR_KEYS: readonly string[] = [
 // i.e. always land on a whole level.
 // ---------------------------------------------------------------------------
 
-/** Leading-whitespace width in columns, counting a tab as one nesting level. */
+/**
+ * Leading-whitespace width in columns, matching what the textarea PAINTS.
+ *
+ * A tab is not "two columns": the browser advances it to the next multiple of
+ * `tab-size`, and the editor's CSS sets that to `INDENT_WIDTH` (see
+ * `EDITOR_CSS`), so a tab is one level from a level boundary and one column from
+ * an odd column. Counting it as a flat `INDENT_WIDTH` disagreed with the paint in
+ * exactly the case that matters: `" \t"` is 2 columns on screen but used to be
+ * recorded as 3, so Tab and Shift+Tab moved such a line off the grid they render
+ * on. This formula is the CSS one.
+ */
 function columnsOf(prefix: string): number {
   let width = 0
-  for (const char of prefix) width += char === '\t' ? INDENT_WIDTH : 1
+  for (const char of prefix) {
+    width += char === '\t' ? INDENT_WIDTH - (width % INDENT_WIDTH) : 1
+  }
   return width
+}
+
+/**
+ * The line's indent as SPACES, at the same columns.
+ *
+ * Every line this editor CREATES should be on the space grid, because the grid is
+ * what Tab, Shift+Tab and the parser all measure in. A note that already contains
+ * tabs (pasted from another app, or written before this rule existed) would
+ * otherwise keep handing tabs to every continuation line, and a tab line and a
+ * space line at the same level would not be byte-identical even with `tab-size`
+ * making them paint the same — the next edit on one of them would then move it by
+ * a different amount. Converting at the point of writing is the one place that
+ * cannot lose information: the columns are preserved exactly.
+ */
+function indentSpaces(line: string): string {
+  return ' '.repeat(columnsOf(leadingSpace(line)))
 }
 
 /**
@@ -588,23 +618,6 @@ export function indentLevelOf(line: string): number {
   return Math.floor(columnsOf(leadingSpace(line)) / INDENT_WIDTH)
 }
 
-/**
- * Tab / Shift+Tab.
- *
- * A bare caret indents its own LINE rather than inserting whitespace at the
- * caret: a Markdown line's structure lives in its prefix, so "indent" has to mean
- * the line, otherwise the caret would drift into the middle of a nested item
- * while the line itself stayed flat.
- *
- * - Tab always adds exactly one level, from any starting indent: appending one
- *   unit to the existing prefix gives `floor((c + 2) / 2) === floor(c / 2) + 1`.
- *   On a list line that is precisely "become a child of the item above".
- * - Shift+Tab removes the line's CURRENT level and lands on the previous one, so
- *   a line with a stray one-space offset is straightened out in one press
- *   (`"   - item"` is level 1 and outdents to level 0, not to a lone space).
- * - A blank line is left alone: indenting it would write invisible trailing
- *   whitespace, which Markdown reads as content.
- */
 /**
  * The indentation step, in columns. ONE value for the whole editor.
  *
@@ -791,10 +804,12 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
   // `> > ` because the marker run is copied rather than a single `>`.
   const quote = QUOTE_PREFIX.exec(body)
   if (quote !== null) {
-    const prefix = leadingSpace(text)
+    // Spaces, not the raw prefix: a tab-indented note must not hand a tab to the
+    // next line (see `indentSpaces`).
+    const prefix = indentSpaces(text)
     // A caret before the marker is not inside the quote; Enter there belongs to
     // the browser, and splitting the line above would surprise the writer.
-    if (start - line.from < prefix.length + quote[0].length) return null
+    if (start - line.from < leadingSpace(text).length + quote[0].length) return null
     if (body.slice(quote[0].length).trim() === '') return dropMarkerLine(value, line.from, line.to)
     // A marker without its trailing space (`>x`) still continues as `> `, so the
     // next line is typeable instead of gluing the caret to the marker.
@@ -819,12 +834,17 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
         // instead of stacking another empty bullet nobody will ever fill in.
         return dropMarkerLine(value, line.from, line.to)
       }
+      // The new item keeps the writer's indent to the COLUMN, emitted as spaces
+      // so a tab-indented note stops propagating tabs onto every new line. The
+      // columns are unchanged, so the marker still lands exactly under its
+      // parent — which is what "aligned after Enter" means.
+      const indent = indentSpaces(text)
       const nextMarker =
         todo !== null
-          ? `${todo[1] ?? ''}${todo[2] ?? '-'} [ ] `
+          ? `${indent}${todo[2] ?? '-'} [ ] `
           : bullet !== null
-            ? `${bullet[1] ?? ''}${bullet[2] ?? '-'} `
-            : `${ordered?.[1] ?? ''}${Number(ordered?.[2] ?? '1') + 1}${ordered?.[3] ?? '.'} `
+            ? `${indent}${bullet[2] ?? '-'} `
+            : `${indent}${Number(ordered?.[2] ?? '1') + 1}${ordered?.[3] ?? '.'} `
       const insert = `\n${nextMarker}`
       const caret = start + insert.length
       return { value: value.slice(0, start) + insert + value.slice(end), start: caret, end: caret }
@@ -866,7 +886,7 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
   // job, and an empty one must not gain invisible whitespace.
   const prefix = leadingSpace(text)
   if (prefix !== '' && text.trim() !== '' && start - line.from >= prefix.length) {
-    const insert = `\n${prefix}`
+    const insert = `\n${indentSpaces(text)}`
     const caret = start + insert.length
     return { value: value.slice(0, start) + insert + value.slice(end), start: caret, end: caret }
   }
@@ -1345,7 +1365,7 @@ export const EDITOR_CSS = `
 .skw-ed-btn[data-style="italic"] { font-style: italic; }
 .skw-ed-btn[data-style="strike"] { text-decoration: line-through; }
 .skw-ed-btn[disabled] { opacity: .45; cursor: default; }
-.skw-ed-input { width: 100%; min-height: ${MIN_HEIGHT_PX}px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; resize: none; overflow-y: auto; overflow-x: hidden; }
+.skw-ed-input { width: 100%; min-height: ${MIN_HEIGHT_PX}px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; resize: none; overflow-y: auto; overflow-x: hidden; tab-size: ${INDENT_WIDTH}; }
 .skw-ed-input::placeholder { color: var(--dsw-alias-label-tertiary); }
 .skw-ed-input:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent); }
 .skw-ed-input:disabled { opacity: .7; }

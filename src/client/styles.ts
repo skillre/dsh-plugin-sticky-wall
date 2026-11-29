@@ -479,7 +479,7 @@ export const WALL_CSS = `
   border: 1px solid color-mix(in srgb, var(--skw-md-ink, currentColor) 14%, transparent);
   font-size: .92em; line-height: 1.45; max-height: 180px;
 }
-.skw-md .skw-md-pre code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
+.skw-md .skw-md-pre code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; tab-size: 2; }
 .skw-md .skw-md-code {
   padding: .08em .34em; border-radius: 4px; font-size: .94em;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

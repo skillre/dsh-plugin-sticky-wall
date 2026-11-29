@@ -99,14 +99,22 @@ interface Line {
   body: string
 }
 
-/** Measure leading whitespace in columns and split the line. */
+/**
+ * Measure leading whitespace in columns and split the line.
+ *
+ * A tab advances to the next multiple of {@link INDENT_WIDTH}, which is the CSS
+ * `tab-size` the editor paints with (see `EDITOR_CSS` in
+ * `src/client/editor.tsx`). The nesting LEVEL is unchanged either way — a tab is
+ * still worth "about one level" — but this keeps `indent` an honest column count
+ * instead of drifting one column on a mixed `" \t"` prefix.
+ */
 function toLine(raw: string): Line {
   let width = 0
   let index = 0
   while (index < raw.length) {
     const char = raw[index]
     if (char === ' ') width += 1
-    else if (char === '\t') width += INDENT_WIDTH
+    else if (char === '\t') width += INDENT_WIDTH - (width % INDENT_WIDTH)
     else break
     index += 1
   }
@@ -123,7 +131,7 @@ function stripColumns(raw: string, width: number): string {
       consumed += 1
       index += 1
     } else if (char === '\t') {
-      consumed += INDENT_WIDTH
+      consumed += INDENT_WIDTH - (consumed % INDENT_WIDTH)
       index += 1
     } else break
   }
