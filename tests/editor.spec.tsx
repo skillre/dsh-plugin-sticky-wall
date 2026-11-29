@@ -1037,55 +1037,79 @@ describe('indentation contract', () => {
  * A tab is a legal prefix — real notes carry them from pastes and from older
  * versions of this plugin — but the browser paints a tab at `tab-size`, which
  * defaults to 8. The editor measured it as `INDENT_WIDTH` (2) columns, so a
- * `\\t\\t` line PAINTED sixteen columns deep while every measurement called it
- * four. Enter then continued it at sixteen columns and Tab rewrote it to six,
- * which is the "indent is one unit off / never aligns" report.
+ * `\t\t` line PAINTED sixteen columns deep while every measurement called it
+ * four, which is why such a note could never line up with itself.
  *
- * The contract now: the editor sets `tab-size` to its own step, so a tab PAINTS
- * one level, and every line it creates is emitted as spaces on that same grid.
+ * The contract now has two halves:
+ *
+ * 1. the textarea declares `tab-size` equal to the editor's own step, so a tab
+ *    PAINTS exactly one level and the grid on screen is the grid the code
+ *    measures;
+ * 2. Enter copies the previous line's prefix BYTE FOR BYTE and Tab/Shift+Tab
+ *    re-emit in the line's own unit, so the new line has the same level AND the
+ *    same kind of indentation as the line above it — tabs stay tabs, spaces stay
+ *    spaces, and the two edit paths cannot disagree about which unit to use.
  */
 describe('tab-indented notes', () => {
   it('paints a tab as one level, so the paint and the measurement agree', () => {
-    // Without this the browser uses tab-size 8 and a `\\t\\t` prefix looks four
+    // Without this the browser uses tab-size 8 and a `\t\t` prefix looks four
     // times deeper than Tab, Enter and the parser all think it is.
     expect(EDITOR_CSS).toContain('tab-size: 2;')
   })
 
-  it('continues a tab-indented item at the same columns, emitted as spaces', () => {
+  it('continues a tab-indented item with the SAME prefix, tabs included', () => {
+    // Same level AND same type: a byte-identical prefix, so the marker lands
+    // under its parent and the next Tab keeps working in the note's own unit.
     render(<Host initial={'\t\t- 整个功能流程'} autoFocus={false} />)
     select(editor().value.length, editor().value.length)
     fireEvent.keyDown(editor(), { key: 'Enter' })
-    // Same four columns; no tab is propagated onto the new line.
-    expect(editor().value).toBe('\t\t- 整个功能流程\n    - ')
+    expect(editor().value).toBe('\t\t- 整个功能流程\n\t\t- ')
   })
 
-  it('counts a tab up to the next level, matching the CSS tab stop', () => {
-    // `" \\t"` is TWO painted columns (space, then the tab advances to the next
+  it('continues a space-indented item with spaces, and a mixed prefix as-is', () => {
+    for (const [initial, expected] of [
+      ['    - a', '    - a\n    - '],
+      ['\t- a', '\t- a\n\t- '],
+      [' \t- a', ' \t- a\n \t- '],
+    ] as const) {
+      render(<Host initial={initial} autoFocus={false} />)
+      select(editor().value.length, editor().value.length)
+      fireEvent.keyDown(editor(), { key: 'Enter' })
+      expect(editor().value).toBe(expected)
+      cleanup()
+    }
+  })
+
+  it('counts a tab to the next tab stop, matching the CSS paint', () => {
+    // `" \t"` is TWO painted columns (a space, then the tab advances to the next
     // multiple of 2), not three: one level, exactly like `"  "`.
-    render(<Host initial={' \t- a'} autoFocus={false} />)
-    select(editor().value.length, editor().value.length)
-    fireEvent.keyDown(editor(), { key: 'Enter' })
-    expect(editor().value).toBe(' \t- a\n  - ')
+    expect(indentLevelOf(' \t- a')).toBe(1)
+    expect(indentLevelOf('\t\t- a')).toBe(2)
+    expect(indentLevelOf('\t\t\t\t- a')).toBe(4)
   })
 
-  it('moves a tab-indented line onto the space grid by exactly one level', () => {
-    // Before: `\\t\\t` painted 16 columns and Tab replaced it with 6, a ten-column
-    // jump to the LEFT. Now the paint is 4 columns and both directions move 2.
+  it('steps a tab-indented line by one tab per press, in both directions', () => {
+    // Before the paint fix this was a ten-column jump to the LEFT: `\t\t` looked
+    // 16 columns deep and Tab rewrote it to 6 columns of spaces.
     render(<Host initial={'\t\t- a'} autoFocus={false} />)
     select(editor().value.length, editor().value.length)
     fireEvent.keyDown(editor(), { key: 'Tab' })
-    expect(editor().value).toBe('      - a')
+    expect(editor().value).toBe('\t\t\t- a')
     fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
-    expect(editor().value).toBe('    - a')
+    expect(editor().value).toBe('\t\t- a')
     fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
-    expect(editor().value).toBe('  - a')
+    expect(editor().value).toBe('\t- a')
+    // And the way back retraces it, so the two directions stay exact inverses.
+    fireEvent.keyDown(editor(), { key: 'Tab' })
+    fireEvent.keyDown(editor(), { key: 'Tab' })
+    expect(editor().value).toBe('\t\t\t- a')
   })
 
-  it('normalizes a tab prefix when the toolbar applies a marker', () => {
+  it('keeps a tab prefix when the toolbar applies a marker', () => {
     render(<Host initial={'\t\tplain'} autoFocus={false} />)
     select(5, 5)
     press('无序列表')
-    expect(editor().value).toBe('    - plain')
+    expect(editor().value).toBe('\t\t- plain')
   })
 })
 

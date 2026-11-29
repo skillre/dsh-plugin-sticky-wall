@@ -344,9 +344,7 @@ function wrapSelection(ctx: EditContext, open: string, close: string): CaretEdit
 function applyHeading(level: number): (ctx: EditContext) => CaretEdit {
   return (ctx) =>
     rewriteLines(ctx.value, ctx.start, ctx.end, (line) => {
-      // Spaces, so a toolbar action also lands the line on the grid every other
-      // indent is measured on (see `indentSpaces`).
-      const indent = indentSpaces(line)
+      const indent = leadingSpace(line)
       return `${indent}${'#'.repeat(level)} ${stripBlockMarker(line)}`
     })
 }
@@ -358,7 +356,7 @@ function applyList(kind: 'bullet' | 'ordered' | 'todo'): (ctx: EditContext) => C
     // half of "1. 2. 3." does not restart it at 1.
     let nextNumber: number | null = null
     return rewriteLines(ctx.value, ctx.start, ctx.end, (line) => {
-      const indent = indentSpaces(line)
+      const indent = leadingSpace(line)
       const body = stripBlockMarker(line)
       if (kind === 'bullet') return `${indent}- ${body}`
       if (kind === 'todo') return `${indent}- [ ] ${body}`
@@ -591,22 +589,6 @@ function columnsOf(prefix: string): number {
 }
 
 /**
- * The line's indent as SPACES, at the same columns.
- *
- * Every line this editor CREATES should be on the space grid, because the grid is
- * what Tab, Shift+Tab and the parser all measure in. A note that already contains
- * tabs (pasted from another app, or written before this rule existed) would
- * otherwise keep handing tabs to every continuation line, and a tab line and a
- * space line at the same level would not be byte-identical even with `tab-size`
- * making them paint the same — the next edit on one of them would then move it by
- * a different amount. Converting at the point of writing is the one place that
- * cannot lose information: the columns are preserved exactly.
- */
-function indentSpaces(line: string): string {
-  return ' '.repeat(columnsOf(leadingSpace(line)))
-}
-
-/**
  * The nesting level of a line: the parser's `floor(indent / INDENT_WIDTH)`.
  *
  * The editor does not act on a line's level directly — Tab and Shift+Tab work in
@@ -662,16 +644,28 @@ function indentSelection(value: string, start: number, end: number, direction: 1
     const prefix = leadingSpace(line)
     const body = line.slice(prefix.length)
     const columns = columnsOf(prefix)
+    /**
+     * Re-emit `level` levels in the line's OWN unit.
+     *
+     * A tab-indented note stays on tabs, a space-indented note stays on spaces.
+     * Rewriting `\t\t` into four spaces would leave the columns intact but make
+     * the indent TYPE disagree with the line above it — the same complaint Enter
+     * had — and the next Enter would then copy whichever unit the rewritten line
+     * happened to carry. One level is one tab or `INDENT_STEP` spaces, because
+     * the textarea paints a tab at `tab-size: INDENT_WIDTH`.
+     */
+    const atLevel = (level: number): string =>
+      prefix.includes('\t') ? '\t'.repeat(level) : ' '.repeat(level * INDENT_STEP)
     if (direction === 1) {
       // The next level of the grid, never just "+step": a line at 3 columns goes
       // to 4 (the next level), not to 5 (a stray offset one level deep).
       const level = Math.floor(columns / INDENT_STEP)
-      return `${' '.repeat((level + 1) * INDENT_STEP)}${body}`
+      return `${atLevel(level + 1)}${body}`
     }
     // The previous level. A line already on a level moves down exactly one; a
     // line BETWEEN levels snaps down to the one below it.
     const level = Math.ceil(columns / INDENT_STEP)
-    return `${' '.repeat(Math.max(0, level - 1) * INDENT_STEP)}${body}`
+    return `${atLevel(Math.max(0, level - 1))}${body}`
   })
 }
 
@@ -804,12 +798,10 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
   // `> > ` because the marker run is copied rather than a single `>`.
   const quote = QUOTE_PREFIX.exec(body)
   if (quote !== null) {
-    // Spaces, not the raw prefix: a tab-indented note must not hand a tab to the
-    // next line (see `indentSpaces`).
-    const prefix = indentSpaces(text)
+    const prefix = leadingSpace(text)
     // A caret before the marker is not inside the quote; Enter there belongs to
     // the browser, and splitting the line above would surprise the writer.
-    if (start - line.from < leadingSpace(text).length + quote[0].length) return null
+    if (start - line.from < prefix.length + quote[0].length) return null
     if (body.slice(quote[0].length).trim() === '') return dropMarkerLine(value, line.from, line.to)
     // A marker without its trailing space (`>x`) still continues as `> `, so the
     // next line is typeable instead of gluing the caret to the marker.
@@ -834,11 +826,13 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
         // instead of stacking another empty bullet nobody will ever fill in.
         return dropMarkerLine(value, line.from, line.to)
       }
-      // The new item keeps the writer's indent to the COLUMN, emitted as spaces
-      // so a tab-indented note stops propagating tabs onto every new line. The
-      // columns are unchanged, so the marker still lands exactly under its
-      // parent — which is what "aligned after Enter" means.
-      const indent = indentSpaces(text)
+      // The new item copies the parent's prefix BYTE FOR BYTE, so it has the same
+      // level AND the same kind of indentation: a tab-indented note keeps tabs, a
+      // space-indented note keeps spaces. Columns alone are not enough — the
+      // writer asked for the indent to be "the same level and the same type as
+      // the line above", and the next Tab has to agree with whichever unit the
+      // line it is editing already uses.
+      const indent = leadingSpace(text)
       const nextMarker =
         todo !== null
           ? `${indent}${todo[2] ?? '-'} [ ] `
@@ -886,7 +880,7 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
   // job, and an empty one must not gain invisible whitespace.
   const prefix = leadingSpace(text)
   if (prefix !== '' && text.trim() !== '' && start - line.from >= prefix.length) {
-    const insert = `\n${indentSpaces(text)}`
+    const insert = `\n${prefix}`
     const caret = start + insert.length
     return { value: value.slice(0, start) + insert + value.slice(end), start: caret, end: caret }
   }
