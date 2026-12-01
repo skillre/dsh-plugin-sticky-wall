@@ -341,7 +341,11 @@ function renderBlock(block: Block, key: string): ReactNode {
       // outrank the shell's own title in the accessibility tree.
       const Tag = (`h${Math.min(block.level + 2, 6)}`) as 'h3'
       return (
-        <Tag key={key} className="skw-md-heading">
+        // The tag is capped at h6, so levels 4-6 all arrive as h6 and the type
+        // scale alone cannot tell them apart. `data-level` keeps the `#` count
+        // the writer typed, and the stylesheet uses it to show the hierarchy as
+        // an indent step.
+        <Tag key={key} className="skw-md-heading" data-level={block.level}>
           {renderInline(block.text, `${key}h`)}
         </Tag>
       )

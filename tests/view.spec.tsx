@@ -431,6 +431,45 @@ describe('markdown palette on both surfaces', () => {
   })
 })
 
+describe('heading hierarchy in the preview', () => {
+  // The level is shown as an indent step, so the contract is a number per level
+  // in the stylesheet. jsdom does not lay anything out; the sheet is the source
+  // of truth for a purely visual rule.
+  const mdBlock = WALL_CSS.slice(WALL_CSS.indexOf('.skw-md {'), WALL_CSS.indexOf('.skw-preview-empty')).replace(
+    /\/\*[\s\S]*?\*\//g,
+    '',
+  )
+  const indentOf = (level: number): number | null => {
+    const rule = new RegExp(
+      `\\.skw-md \\.skw-md-heading\\[data-level="${level}"\\] \\{ padding-left: ([\\d.]+)em; \\}`,
+    ).exec(mdBlock)
+    return rule === null ? null : Number(rule[1])
+  }
+  const levels = [1, 2, 3, 4, 5, 6]
+
+  it('indents every level one step further than the level above it', () => {
+    // Regression: all six levels were flush left, and levels 4-6 shared the h6
+    // tag and size, so a `####` heading looked exactly like `######`.
+    expect(indentOf(1)).toBeNull() // level 1 is the outline's left margin
+    const steps = levels.slice(1).map(indentOf)
+    expect(steps).toEqual([0.7, 1.4, 2.1, 2.8, 3.5])
+    for (let index = 1; index < steps.length; index += 1) {
+      expect(steps[index]).toBeGreaterThan(steps[index - 1] as number)
+    }
+    // Equal steps read as an outline; a growing gap would not.
+    const deltas = steps.map((step, index) => (step as number) - (index === 0 ? 0 : (steps[index - 1] as number)))
+    expect(new Set(deltas.map((delta) => delta.toFixed(2))).size).toBe(1)
+  })
+
+  it('keeps the deepest level inside a small card\'s text column', () => {
+    // Body text is 13px and a sm card is 178px wide with 12px of padding a side,
+    // so the indent may not eat the column: at least half of it must remain.
+    const bodySize = 13
+    const deepest = (indentOf(6) as number) * bodySize
+    expect(deepest).toBeLessThan(WIDTH_PX.sm / 2)
+  })
+})
+
 describe('note card layout', () => {
   it('puts the actions on their own row so the title keeps the full width', async () => {
     // Regression 1: an absolute overlay covered a long title.

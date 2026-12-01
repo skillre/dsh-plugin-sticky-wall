@@ -426,7 +426,9 @@ export const WALL_CSS = `
 
 /* Rendered Markdown.
    Sized in em so it follows the card's own font size at every width preset,
-   and kept quiet: headings are one step up, not a document outline.
+   and kept quiet: headings are one step up, not a document outline. The ONE
+   concession is the heading indent below — with six levels and a card-sized
+   type scale, indentation is the only cue that survives.
 
    The palette is a MIDDLE LAYER declared on .skw-md itself, because that one
    element is rendered on two surfaces: inside a note card, and inside the
@@ -470,6 +472,20 @@ export const WALL_CSS = `
 .skw-md h3.skw-md-heading { font-size: 1.12em; }
 .skw-md h4.skw-md-heading { font-size: 1.04em; }
 .skw-md h5.skw-md-heading, .skw-md h6.skw-md-heading { font-size: 1em; }
+/* A heading's LEVEL is visible as an outline step. In a card the type scale runs
+   out of room: the tags are capped at h6, so level 4, 5 and 6 all render as h6
+   and they used to be indistinguishable from each other AND flush left. The
+   author's own h1-h6 level rides along in data-level, and every level steps in
+   the same amount, like a nested list. padding (not margin or text-indent) so a
+   wrapped heading keeps the step on every line and its background stays at the
+   card edge. Level 1 is the outline's left margin, so it does not move. The step
+   is in em so it follows the card's font size, and .7em keeps the deepest level
+   inside a sm card's text column. */
+.skw-md .skw-md-heading[data-level="2"] { padding-left: .7em; }
+.skw-md .skw-md-heading[data-level="3"] { padding-left: 1.4em; }
+.skw-md .skw-md-heading[data-level="4"] { padding-left: 2.1em; }
+.skw-md .skw-md-heading[data-level="5"] { padding-left: 2.8em; }
+.skw-md .skw-md-heading[data-level="6"] { padding-left: 3.5em; }
 .skw-md .skw-md-list { margin: .35em 0 .55em; padding-left: 1.15em; }
 .skw-md .skw-md-list li { margin: .12em 0; }
 .skw-md .skw-md-list li::marker { color: var(--skw-md-accent-ink, currentColor); }

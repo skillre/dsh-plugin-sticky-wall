@@ -108,6 +108,19 @@ describe('markdown rendering', () => {
     expect(container.querySelector('h4')?.textContent).toBe('Section')
   })
 
+  it('carries the author\'s own heading level, so the preview can show the hierarchy', () => {
+    // The tag is capped at h6 for the accessibility tree, which means levels 4-6
+    // all arrive as h6: the type scale cannot tell them apart. data-level is the
+    // `#` count the writer actually typed, and it is what the indent keys off.
+    const { container } = render(
+      <Markdown source={'# a\n\n## b\n\n### c\n\n#### d\n\n##### e\n\n###### f'} />,
+    )
+    const headings = [...container.querySelectorAll('.skw-md-heading')]
+    expect(headings.map((element) => element.getAttribute('data-level'))).toEqual(['1', '2', '3', '4', '5', '6'])
+    expect(headings.map((element) => element.tagName.toLowerCase())).toEqual(['h3', 'h4', 'h5', 'h6', 'h6', 'h6'])
+    expect(headings.map((element) => element.textContent)).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+  })
+
   it('renders checkbox list items with their checked state', () => {
     const { container } = render(<Markdown source={'- [x] done\n- [ ] todo'} />)
     const tasks = container.querySelectorAll('.skw-md-task')
