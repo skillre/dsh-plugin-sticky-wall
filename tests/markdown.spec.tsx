@@ -121,6 +121,49 @@ describe('markdown rendering', () => {
     expect(headings.map((element) => element.textContent)).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
   })
 
+  it('keeps everything under a heading inside that heading\'s section', async () => {
+    // A heading owns more than its own line: the paragraph, list, quote and every
+    // deeper heading below it belong to it. Rendering the blocks flat made the
+    // indent stop at the heading, so the level was invisible on the very lines it
+    // was supposed to organise.
+    const { container } = render(<Markdown source={'# 甲\n\n正文\n\n- 一\n- 二\n\n## 乙\n\n> 引用'} />)
+    const top = container.querySelector('.skw-md-section[data-level="1"]') as HTMLElement
+    expect(top).not.toBeNull()
+    expect(top.getAttribute('data-indent')).toBe('0')
+    expect(top.querySelector(':scope > .skw-md-p')?.textContent).toBe('正文')
+    expect(top.querySelector(':scope > .skw-md-list')).not.toBeNull()
+
+    const nested = top.querySelector('.skw-md-section[data-level="2"]') as HTMLElement
+    expect(nested).not.toBeNull()
+    // One step in over its PARENT, which is what makes nesting add up.
+    expect(nested.getAttribute('data-indent')).toBe('1')
+    expect(nested.querySelector('.skw-md-quote')).not.toBeNull()
+  })
+
+  it('counts a skipped heading level as the steps it skipped', () => {
+    // `#` straight to `###` is two steps in, not one: the indent is the level the
+    // writer typed, not the number of headings above it.
+    const { container } = render(<Markdown source={'# 甲\n\n### 丙'} />)
+    expect(container.querySelector('.skw-md-section[data-level="3"]')?.getAttribute('data-indent')).toBe('2')
+  })
+
+  it('closes a deeper section when a shallower heading follows', () => {
+    // `# a`, `## b`, `## c`: c is b's SIBLING, not its child. A flat "indent by
+    // the last level" would have made every heading follow the previous one.
+    const { container } = render(<Markdown source={'# 甲\n\n## 乙\n\n乙的正文\n\n## 丙\n\n丙的正文'} />)
+    const top = container.querySelector('.skw-md-section[data-level="1"]') as HTMLElement
+    const siblings = top.querySelectorAll('.skw-md-section[data-level="2"]')
+    expect(siblings.length).toBe(2)
+    expect(siblings[0]!.querySelector('.skw-md-p')?.textContent).toBe('乙的正文')
+    expect(siblings[1]!.querySelector('.skw-md-p')?.textContent).toBe('丙的正文')
+  })
+
+  it('leaves blocks before the first heading at the card edge', () => {
+    // Preamble text is not part of any outline, so it must not be wrapped.
+    const { container } = render(<Markdown source={'开头一句\n\n# 甲'} />)
+    expect(container.querySelector('.skw-md')?.firstElementChild?.className).toBe('skw-md-p')
+  })
+
   it('renders checkbox list items with their checked state', () => {
     const { container } = render(<Markdown source={'- [x] done\n- [ ] todo'} />)
     const tasks = container.querySelectorAll('.skw-md-task')

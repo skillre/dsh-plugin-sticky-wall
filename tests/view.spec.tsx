@@ -206,6 +206,36 @@ async function composeAndSave(body: string): Promise<void> {
   fireEvent.change(document.querySelector('.skw-ed-input')!, { target: { value: body } })
 }
 
+/** A button inside the open sheet's footer, by its visible label.
+ *
+ * The footer is what distinguishes a sheet control from a card action: the card's
+ * own Edit button has the same accessible name as the reader's, and both are in
+ * the DOM behind the scrim.
+ */
+function sheetButton(name: string): HTMLElement {
+  const buttons = [...document.querySelectorAll('.skw-sheet-foot button')] as HTMLElement[]
+  const found = buttons.find((button) => (button.textContent ?? '').trim() === name)
+  if (found === undefined) {
+    throw new Error(`no sheet button "${name}" (have: ${buttons.map((button) => button.textContent).join(', ')})`)
+  }
+  return found
+}
+
+/**
+ * Open the one card's sheet and switch it from the reader into the editor.
+ *
+ * An existing note opens as a rendered note now; `编辑` in the sheet's footer is
+ * the way to the fields.
+ */
+async function openCardEditor(): Promise<HTMLTextAreaElement> {
+  const card = document.querySelectorAll('.skw-note')[0] as HTMLElement
+  fireEvent.click(card.querySelector('button[aria-label="' + copy('edit') + '"]') as HTMLElement)
+  await waitFor(() => expect(document.querySelector('.skw-sheet-foot')).not.toBeNull())
+  fireEvent.click(sheetButton(copy('edit')))
+  await waitFor(() => expect((document.querySelector('.skw-ed-root') as HTMLElement).style.display).toBe(''))
+  return document.querySelector('.skw-ed-input') as HTMLTextAreaElement
+}
+
 describe('wall page', () => {
   it('loads the archived set when the archived filter is selected', async () => {
     const api = makeApi({ list: async () => [makeNote({ id: 'a', archived: true })] })
@@ -249,8 +279,7 @@ describe('wall page', () => {
     const rec = api as unknown as { arguments: RecordedCall[] }
     render(<WallPage api={api} locale={locale} t={t} />)
     await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(1))
-    fireEvent.click(document.querySelector('.skw-note')!.querySelector('button[aria-label="' + copy('edit') + '"]')!)
-    await waitFor(() => expect(document.querySelector('.skw-ed-input')).not.toBeNull())
+    await openCardEditor()
     const body = '    indented code\nline two\n\n'
     fireEvent.change(document.querySelector('.skw-ed-input')!, { target: { value: body } })
     fireEvent.click(screen.getByRole('button', { name: copy('save') }))
@@ -266,13 +295,81 @@ describe('wall page', () => {
     const rec = api as unknown as { arguments: RecordedCall[] }
     render(<WallPage api={api} locale={locale} t={t} />)
     await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(1))
-    fireEvent.click(document.querySelector('.skw-note')!.querySelector('button[aria-label="' + copy('edit') + '"]')!)
-    await waitFor(() => expect(document.querySelector('.skw-ed-input')).not.toBeNull())
+    await openCardEditor()
     fireEvent.change(document.querySelector('.skw-ed-input')!, { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: copy('save') }))
     await waitFor(() => expect(rec.arguments.some((call) => call.method === 'update')).toBe(true))
     expect((rec.arguments.find((call) => call.method === 'update')!.args as { body: string }).body).toBe('')
-    expect(document.querySelector('.skw-sheet')).toBeNull()
+    // Saving does not close the sheet any more, and it does not read as unsaved
+    // either: the composer moves its baseline when it sees the save land.
+    expect(document.querySelector('.skw-sheet')).not.toBeNull()
+    expect(document.querySelector('.skw-hint')?.textContent).toBe(copy('editorSaved'))
+  })
+
+  it('opens an existing note as a reader, not as an editor', async () => {
+    // The sheet used to be an editor only: opening a note to READ it put a
+    // textarea of Markdown in front of the reader. An existing note opens as the
+    // rendered note, with the fields mounted but hidden behind `编辑`.
+    const api = makeApi({
+      list: async () => [makeNote({ id: 'n1', title: '读我', body: '# 标题\n\n正文', tags: ['t'] })],
+    })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(1))
+    fireEvent.click(
+      document.querySelector('.skw-note')!.querySelector('button[aria-label="' + copy('edit') + '"]') as HTMLElement,
+    )
+    await waitFor(() => expect(document.querySelector('.skw-sheet')).not.toBeNull())
+
+    // Rendered, not raw: `# 标题` is a heading, not a line of hashes.
+    expect(document.querySelector('.skw-preview-box h3')?.textContent).toBe('标题')
+    expect(document.querySelector('.skw-sheet-read-title')?.textContent).toBe('读我')
+    expect(document.querySelector('.skw-sheet-read-tags')?.textContent).toBe('t')
+    // The fields stay MOUNTED — hiding them keeps the editor's DOM (and caret)
+    // alive — but they are not what the reader sees.
+    expect((document.querySelector('.skw-sheet-body > .skw-input') as HTMLElement).style.display).toBe('none')
+    expect((document.querySelector('.skw-ed-root') as HTMLElement).style.display).toBe('none')
+    // The reader's footer offers the two real choices; Save would be a write
+    // with nothing to write.
+    expect(sheetButton(copy('close'))).toBeTruthy()
+    expect(sheetButton(copy('edit'))).toBeTruthy()
+    const footLabels = [...document.querySelectorAll('.skw-sheet-foot button')].map((b) => (b.textContent ?? '').trim())
+    expect(footLabels).not.toContain(copy('save'))
+  })
+
+  it('keeps the sheet open after saving an edit, with the text still there', async () => {
+    // Regression: Save closed the sheet, so checking the result meant reopening
+    // the note — a second thought cost a second full round trip.
+    const api = makeApi()
+    const rec = api as unknown as { arguments: RecordedCall[] }
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(1))
+    await openCardEditor()
+    fireEvent.change(document.querySelector('.skw-ed-input')!, { target: { value: '# 改过的\n\n新正文' } })
+    fireEvent.click(screen.getByRole('button', { name: copy('save') }))
+    await waitFor(() => expect(rec.arguments.some((call) => call.method === 'update')).toBe(true))
+
+    expect(document.querySelector('.skw-sheet')).not.toBeNull()
+    expect((document.querySelector('.skw-ed-input') as HTMLTextAreaElement).value).toBe('# 改过的\n\n新正文')
+    expect(document.querySelector('.skw-hint')?.textContent).toBe(copy('editorSaved'))
+
+    // And the reader shows what was just saved (预览 lives in the sheet head).
+    fireEvent.click(screen.getByRole('button', { name: copy('editorPreview') }))
+    await waitFor(() => expect(document.querySelector('.skw-preview-box h3')?.textContent).toBe('改过的'))
+
+    // A saved sheet holds no unsaved work, so closing it asks nothing.
+    fireEvent.click(sheetButton(copy('close')))
+    await waitFor(() => expect(document.querySelector('.skw-sheet')).toBeNull())
+  })
+
+  it('starts a new note in the editor, where there is nothing to read', async () => {
+    const api = makeApi()
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-dock')).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: copy('new') }))
+    await waitFor(() => expect(document.querySelector('.skw-sheet')).not.toBeNull())
+    expect((document.querySelector('.skw-ed-root') as HTMLElement).style.display).toBe('')
+    expect(document.querySelector('.skw-preview-box')).toBeNull()
+    expect(sheetButton(copy('save'))).toBeTruthy()
   })
 
   it('still refuses to create a note with an empty body', async () => {
@@ -295,8 +392,7 @@ describe('wall page', () => {
     const rec = api as unknown as { arguments: RecordedCall[] }
     render(<WallPage api={api} locale={locale} t={t} />)
     await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(1))
-    fireEvent.click(document.querySelector('.skw-note')!.querySelector('button[aria-label="' + copy('edit') + '"]')!)
-    await waitFor(() => expect(document.querySelector('.skw-ed-input')).not.toBeNull())
+    await openCardEditor()
     // change ONLY the title
     fireEvent.change(document.querySelector('.skw-sheet-body > .skw-input')!, { target: { value: 'new title' } })
     fireEvent.click(screen.getByRole('button', { name: copy('save') }))
@@ -439,33 +535,35 @@ describe('heading hierarchy in the preview', () => {
     /\/\*[\s\S]*?\*\//g,
     '',
   )
-  const indentOf = (level: number): number | null => {
+  const indentOf = (steps: number): number | null => {
     const rule = new RegExp(
-      `\\.skw-md \\.skw-md-heading\\[data-level="${level}"\\] \\{ padding-left: ([\\d.]+)em; \\}`,
+      `\\.skw-md \\.skw-md-section\\[data-indent="${steps}"\\] \\{ padding-left: ([\\d.]+)em; \\}`,
     ).exec(mdBlock)
     return rule === null ? null : Number(rule[1])
   }
-  const levels = [1, 2, 3, 4, 5, 6]
+  const steps = [1, 2, 3, 4, 5]
 
-  it('indents every level one step further than the level above it', () => {
-    // Regression: all six levels were flush left, and levels 4-6 shared the h6
-    // tag and size, so a `####` heading looked exactly like `######`.
-    expect(indentOf(1)).toBeNull() // level 1 is the outline's left margin
-    const steps = levels.slice(1).map(indentOf)
-    expect(steps).toEqual([0.7, 1.4, 2.1, 2.8, 3.5])
-    for (let index = 1; index < steps.length; index += 1) {
-      expect(steps[index]).toBeGreaterThan(steps[index - 1] as number)
+  it('indents each outline step further than the one above it', () => {
+    // Regression: all six heading levels were flush left, and levels 4-6 shared
+    // the h6 tag and size, so a `####` heading looked exactly like `######`.
+    const values = steps.map(indentOf)
+    expect(values).toEqual([0.7, 1.4, 2.1, 2.8, 3.5])
+    for (let index = 1; index < values.length; index += 1) {
+      expect(values[index]).toBeGreaterThan(values[index - 1] as number)
     }
     // Equal steps read as an outline; a growing gap would not.
-    const deltas = steps.map((step, index) => (step as number) - (index === 0 ? 0 : (steps[index - 1] as number)))
+    const deltas = values.map((value, index) => (value as number) - (index === 0 ? 0 : (values[index - 1] as number)))
     expect(new Set(deltas.map((delta) => delta.toFixed(2))).size).toBe(1)
+    // The step belongs to the SECTION, so a heading's following blocks inherit
+    // it. A heading that also padded itself would double the indent.
+    expect(mdBlock).not.toMatch(/\\.skw-md-heading\\[data-level="[2-6]"\\] \\{ padding-left/)
   })
 
   it('keeps the deepest level inside a small card\'s text column', () => {
     // Body text is 13px and a sm card is 178px wide with 12px of padding a side,
     // so the indent may not eat the column: at least half of it must remain.
     const bodySize = 13
-    const deepest = (indentOf(6) as number) * bodySize
+    const deepest = (indentOf(5) as number) * bodySize
     expect(deepest).toBeLessThan(WIDTH_PX.sm / 2)
   })
 })
@@ -1769,7 +1867,7 @@ describe('composer editing contract', () => {
     // The node the writer was typing into is the SAME node, not a replacement.
     expect(document.querySelector('.skw-ed-input')).toBe(field)
 
-    fireEvent.click(screen.getByRole('button', { name: copy('editorSource') }))
+    fireEvent.click(sheetButton(copy('edit')))
     await waitFor(() => expect(document.querySelector('.skw-preview-box')).toBeNull())
 
     expect(root().style.display).toBe('')

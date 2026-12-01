@@ -259,7 +259,16 @@ function Composer({
   onSave(): void
   onCancel(): void
 }): JSX.Element {
-  const [preview, setPreview] = useState(false)
+  /**
+   * An EXISTING note opens as a reader, a new one opens as a writer.
+   *
+   * The sheet used to be an editor only: opening a note put a textarea full of
+   * Markdown in front of someone who just wanted to read it, and the only way out
+   * was Save (which also closed the sheet) or Cancel. An existing note therefore
+   * starts in the rendered view, and `编辑` switches to the fields. A new note has
+   * nothing to read, so it starts in the editor.
+   */
+  const [preview, setPreview] = useState(draft.id !== null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   /**
    * The sheet's size, restored from the last session.
@@ -275,6 +284,20 @@ function Composer({
   /** The draft as it was when the sheet opened, to decide whether it holds edits. */
   const initial = useRef(JSON.stringify(draft))
   const dirty = JSON.stringify(draft) !== initial.current
+  /**
+   * A successful save no longer closes the sheet, so the baseline has to move
+   * with it: without this the footer kept saying "unsaved" right after saving.
+   * It is reset on the STATUS EDGE (not whenever `status === 'saved'`), because
+   * otherwise the first keystroke after a save would be measured against itself
+   * and the next edit would look clean.
+   */
+  const previousStatus = useRef(status)
+  useEffect(() => {
+    if (status === 'saved' && previousStatus.current !== 'saved') initial.current = JSON.stringify(draft)
+    previousStatus.current = status
+  }, [status, draft])
+  /** The reader hides the form fields without unmounting them. */
+  const hiddenField: React.CSSProperties = { display: 'none' }
 
   /**
    * Close, asking first when there is unsaved work.
@@ -306,7 +329,9 @@ function Composer({
           // the sheet; the composition guard is what separates the two.
           if (isComposingEvent(event.nativeEvent)) return
           if (event.key === 'Escape') requestClose()
-          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          // The shortcut belongs to the editor: there is nothing to save while
+          // reading, and saving an untouched draft would be a pointless write.
+          if (!preview && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()
             save()
           }
@@ -318,12 +343,21 @@ function Composer({
         <div className="skw-sheet-head">
           {draft.id ? t('edit') : t('new')}
           <span className="skw-spacer" />
-          <button className="skw-btn skw-btn-quiet" type="button" data-on={preview} aria-pressed={preview}
-            onClick={() => setPreview((value) => !value)}>{preview ? t('editorSource') : t('editorPreview')}</button>
+          {/* Only while editing: in the reader the way back to the fields is the
+              primary button in the footer, and two buttons with one name is a
+              worse contract than one. */}
+          {!preview && (
+            <button className="skw-btn skw-btn-quiet" type="button" onClick={() => setPreview(true)}>{t('editorPreview')}</button>
+          )}
         </div>
         <div className="skw-sheet-body" data-fill="true">
+          {/* In preview the fields are HIDDEN, not swapped out: the body editor
+              has to stay mounted (see below), and keeping every field mounted
+              means switching back keeps the DOM — and any focus — intact. */}
           <input className="skw-input" value={draft.title} placeholder={t('titlePlaceholder')} maxLength={LIMITS.title}
+            style={preview ? hiddenField : undefined}
             onChange={(event) => onChange({ title: event.target.value })} aria-label={t('titlePlaceholder')} />
+          {preview && draft.title.trim() !== '' && <h3 className="skw-sheet-read-title">{draft.title}</h3>}
           {preview && (
             <div className="skw-preview-box skw-preview-fill">
               {draft.body.trim() === '' ? <p className="skw-preview-empty">{t('bodyPlaceholder')}</p> : <Markdown source={draft.body} />}
@@ -351,8 +385,10 @@ function Composer({
             disabled={busy}
           />
           <input className="skw-input" value={draft.tags} placeholder={t('tagsPlaceholder')}
+            style={preview ? hiddenField : undefined}
             onChange={(event) => onChange({ tags: event.target.value })} aria-label={t('tagsPlaceholder')} />
-          <div className="skw-sheet-row">
+          {preview && draft.tags.trim() !== '' && <p className="skw-sheet-read-tags">{draft.tags}</p>}
+          <div className="skw-sheet-row" style={preview ? hiddenField : undefined}>
             <div className="skw-swatches" role="group" aria-label={t('colorLabel')}>
               {SWATCHES.map((swatch) => (
                 <button key={swatch.key} type="button" className="skw-swatch" data-on={draft.color === swatch.key}
@@ -374,11 +410,22 @@ function Composer({
         </div>
         <div className="skw-sheet-foot">
           <span className="skw-hint" data-status={status}>
-            {status === 'saving' ? t('editorSaving') : status === 'saved' ? t('editorSaved') : dirty ? t('editorUnsaved') : t('saveHint')}
+            {preview
+              ? (status === 'saved' ? t('editorSaved') : '')
+              : status === 'saving' ? t('editorSaving') : status === 'saved' ? t('editorSaved') : dirty ? t('editorUnsaved') : t('saveHint')}
           </span>
           <span className="skw-spacer" />
-          <button className="skw-btn" type="button" onClick={requestClose} disabled={busy}>{t('cancel')}</button>
-          <button className="skw-btn skw-btn-primary" type="button" onClick={save} disabled={busy}>{t('save')}</button>
+          {preview ? (
+            <>
+              <button className="skw-btn" type="button" onClick={requestClose} disabled={busy}>{t('close')}</button>
+              <button className="skw-btn skw-btn-primary" type="button" onClick={() => setPreview(false)} disabled={busy}>{t('edit')}</button>
+            </>
+          ) : (
+            <>
+              <button className="skw-btn" type="button" onClick={requestClose} disabled={busy}>{t('cancel')}</button>
+              <button className="skw-btn skw-btn-primary" type="button" onClick={save} disabled={busy}>{t('save')}</button>
+            </>
+          )}
         </div>
         {/* The resize grip. Draggable with a pointer, resizable from the
             keyboard (arrows grow/shrink, Shift takes a large step, 0 resets),
@@ -1100,6 +1147,10 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         }
         arrival.current = { id: note.id, token: Date.now() }
         setArrivedId(note.id)
+        // A CREATE still closes: the note has just landed on the wall, and the
+        // arrival animation is the confirmation. An EDIT stays open below.
+        setDraft(null)
+        setDraftStatus('idle')
       } else {
         await api.update(draft.id, { body, title: draft.title.trim(), tags, color: draft.color }, life.current.signal)
         // A width change is a placement change, so it goes through `move`
@@ -1109,9 +1160,17 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
           const layout = layoutOf(current, stableIndex.get(current.id) ?? 0)
           if (layout.width !== draft.width) await api.move(current.id, { ...layout, width: draft.width }, life.current.signal)
         }
+        /**
+         * Saving an EDITED note leaves the sheet open.
+         *
+         * Closing it made a save feel like leaving: the sheet vanished, the card
+         * behind it re-rendered, and checking the result meant reopening the note
+         * — so a second thought meant a second full round trip. The draft is kept
+         * (the composer resets its "unsaved" baseline when it sees `saved`) and
+         * the sheet stays exactly where it was.
+         */
+        setDraftStatus('saved')
       }
-      setDraft(null)
-      setDraftStatus('idle')
     })
   }
 

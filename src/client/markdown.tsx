@@ -430,6 +430,75 @@ function renderBlock(block: Block, key: string): ReactNode {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Outline sections.
+//
+// A heading does not own just its own line: everything after it, up to the next
+// heading of the same or a higher level, belongs UNDER it. Rendering the block
+// list flat made the indent stop at the heading's line — the paragraph, list or
+// quote that followed snapped back to the card's left edge, so a note with
+// levels read as a heading followed by unrelated text. The blocks are grouped
+// into nested sections instead, and the section carries the indent.
+// ---------------------------------------------------------------------------
+
+/** One heading and everything that belongs to it. */
+export interface Section {
+  kind: 'section'
+  level: 1 | 2 | 3 | 4 | 5 | 6
+  heading: Extract<Block, { kind: 'heading' }>
+  children: OutlineNode[]
+}
+
+export type OutlineNode = Block | Section
+
+/**
+ * Group a flat block list into heading sections.
+ *
+ * A stack keeps the open headings: a heading closes every open section whose
+ * level is the same or deeper, then becomes a child of whatever is still open.
+ * That is what makes `# a`, `## b`, `### c`, `## d` nest as a-(b-(c), d) rather
+ * than as four siblings, and it is why the rendered indent adds up to the level
+ * the writer typed even when levels are skipped.
+ */
+export function outlineOf(blocks: Block[]): OutlineNode[] {
+  const root: OutlineNode[] = []
+  const open: Section[] = []
+  for (const block of blocks) {
+    if (block.kind !== 'heading') {
+      const parent = open[open.length - 1]
+      if (parent === undefined) root.push(block)
+      else parent.children.push(block)
+      continue
+    }
+    while (open.length > 0 && (open[open.length - 1] as Section).level >= block.level) open.pop()
+    const section: Section = { kind: 'section', level: block.level, heading: block, children: [] }
+    const parent = open[open.length - 1]
+    if (parent === undefined) root.push(section)
+    else parent.children.push(section)
+    open.push(section)
+  }
+  return root
+}
+
+/**
+ * Render one outline node.
+ *
+ * `parentLevel` is the level of the ENCLOSING section (1 at the top, i.e. the
+ * card's own text edge), so `data-indent` is the number of steps this section
+ * adds. Nesting then sums to the heading's absolute level without the stylesheet
+ * needing to know its ancestors.
+ */
+function renderNode(node: OutlineNode, key: string, parentLevel: number): ReactNode {
+  if (node.kind !== 'section') return renderBlock(node, key)
+  const indent = Math.max(0, Math.min(5, node.level - parentLevel))
+  return (
+    <section key={key} className="skw-md-section" data-level={node.level} data-indent={indent}>
+      {renderBlock(node.heading, `${key}h`)}
+      {node.children.map((child, index) => renderNode(child, `${key}n${index}`, node.level))}
+    </section>
+  )
+}
+
 /**
  * Render a note body as Markdown.
  *
@@ -453,7 +522,7 @@ export function Markdown({ source, compact = false }: { source: string; compact?
   }
   return (
     <div className="skw-md" data-compact={compact}>
-      {blocks.map((block, index) => renderBlock(block, `b${index}`))}
+      {outlineOf(blocks).map((node, index) => renderNode(node, `b${index}`, 1))}
     </div>
   )
 }

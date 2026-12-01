@@ -472,20 +472,24 @@ export const WALL_CSS = `
 .skw-md h3.skw-md-heading { font-size: 1.12em; }
 .skw-md h4.skw-md-heading { font-size: 1.04em; }
 .skw-md h5.skw-md-heading, .skw-md h6.skw-md-heading { font-size: 1em; }
-/* A heading's LEVEL is visible as an outline step. In a card the type scale runs
-   out of room: the tags are capped at h6, so level 4, 5 and 6 all render as h6
-   and they used to be indistinguishable from each other AND flush left. The
-   author's own h1-h6 level rides along in data-level, and every level steps in
-   the same amount, like a nested list. padding (not margin or text-indent) so a
-   wrapped heading keeps the step on every line and its background stays at the
-   card edge. Level 1 is the outline's left margin, so it does not move. The step
-   is in em so it follows the card's font size, and .7em keeps the deepest level
+/* A heading's LEVEL is visible as an outline step, and the step is carried by
+   the SECTION, not by the heading's own line: everything that belongs under a
+   heading — the paragraph, the nested list, the quote, the code block, and any
+   deeper heading — lives inside that section, so the indent continues instead of
+   collapsing back to the card edge on the next line. In a card the type scale
+   runs out of room (the tags are capped at h6, so levels 4-6 all render as h6);
+   indentation is the cue that survives. data-indent is the number of steps this
+   section adds over its PARENT, which makes nested sections sum to the level the
+   writer typed even when levels are skipped. padding (not margin or text-indent)
+   so a wrapped line keeps the step and a block's background stays at the card
+   edge. Level 1 is the outline's left margin, so it does not move. The step is
+   in em so it follows the card's font size, and .7em keeps the deepest level
    inside a sm card's text column. */
-.skw-md .skw-md-heading[data-level="2"] { padding-left: .7em; }
-.skw-md .skw-md-heading[data-level="3"] { padding-left: 1.4em; }
-.skw-md .skw-md-heading[data-level="4"] { padding-left: 2.1em; }
-.skw-md .skw-md-heading[data-level="5"] { padding-left: 2.8em; }
-.skw-md .skw-md-heading[data-level="6"] { padding-left: 3.5em; }
+.skw-md .skw-md-section[data-indent="1"] { padding-left: .7em; }
+.skw-md .skw-md-section[data-indent="2"] { padding-left: 1.4em; }
+.skw-md .skw-md-section[data-indent="3"] { padding-left: 2.1em; }
+.skw-md .skw-md-section[data-indent="4"] { padding-left: 2.8em; }
+.skw-md .skw-md-section[data-indent="5"] { padding-left: 3.5em; }
 .skw-md .skw-md-list { margin: .35em 0 .55em; padding-left: 1.15em; }
 .skw-md .skw-md-list li { margin: .12em 0; }
 .skw-md .skw-md-list li::marker { color: var(--skw-md-accent-ink, currentColor); }
@@ -535,6 +539,12 @@ export const WALL_CSS = `
   font-size: 13px; line-height: 20px;
 }
 .skw-preview-empty { margin: 0; color: var(--dsw-alias-label-tertiary); }
+/* The sheet's reader: an existing note opens in this state (see the Composer
+   component in view.tsx), so the title is text rather than an input and the tags
+   are one muted line rather than pills — the pill palette is declared on
+   .skw-note, which a sheet is not. */
+.skw-sheet-read-title { margin: 0; font-size: 15px; line-height: 1.3; font-weight: 650; letter-spacing: -.1px; overflow-wrap: anywhere; }
+.skw-sheet-read-tags { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 .skw-sheet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .skw-sheet-row .skw-spacer { flex: 1; }
 .skw-sizes { display: inline-flex; gap: 2px; }

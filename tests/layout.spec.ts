@@ -148,6 +148,21 @@ describe('layout geometry', () => {
     expect(estimateHeight(long, 'lg')).toBe(MAX_CARD_HEIGHT.lg)
     expect(estimateHeight(long, 'sm')).toBe(MAX_CARD_HEIGHT.sm)
   })
+
+  it('counts the indent a heading section puts on the text below it', () => {
+    // The renderer indents everything under a heading by .7em per level, and an
+    // indented column wraps sooner. An estimate that ignores it stays at the
+    // flush-left line count while the card renders taller — and the tidy pass
+    // packs on that estimate, so the neighbour ends up underneath.
+    //
+    // sm carries 21 columns of text, so a 21-column paragraph is exactly one
+    // line at the card edge and two lines one step in.
+    const line = 'x'.repeat(21)
+    const paragraphs = [line, line, line].join('\n\n')
+    const flush = makeNote({ body: paragraphs })
+    const sectioned = makeNote({ body: `## 小节\n\n${paragraphs}` })
+    expect(estimateHeight(sectioned, 'sm')).toBeGreaterThan(estimateHeight(flush, 'sm'))
+  })
 })
 
 describe('tidy arrangement', () => {
