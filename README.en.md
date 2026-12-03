@@ -173,7 +173,6 @@ The install path was verified end to end: derive the spec from the live index, i
 
 ## Compatibility
 
-See [compatibility.json](compatibility.json) for the DSH versions really mounted, verification dates and checks. `engines.dsh` is an install declaration, **not** compatibility evidence.
 
 ## Development
 
@@ -183,7 +182,7 @@ npm run check          # typecheck + tests + publication view
 npm pack               # build the installable tarball
 ```
 
-Package contents: `lib/` (built Host and Client artifacts with declarations), `cordis.patch.yml`, `compatibility.json`, `locale/*.json`, `icon.svg`, docs and license.
+Package contents: `lib/` (built Host and Client artifacts with declarations), `cordis.patch.yml`, ``, `locale/*.json`, `icon.svg`, docs and license.
 
 ## License
 

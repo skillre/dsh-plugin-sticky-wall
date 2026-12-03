@@ -184,7 +184,7 @@ node scripts/preview.mjs check   # 离线校验预览图与 locale 元数据（n
 
 ## 兼容性
 
-见 [compatibility.json](compatibility.json)：记录真实挂载过的 DSH 版本、验证日期与检查项。`engines.dsh` 只是安装声明，**不是**兼容性证据。
+`engines.dsh` 只是安装声明，**不是**兼容性证据。真实挂载过的 DSH 版本、验证日期与检查项记录在本节。
 
 ## 开发
 
@@ -194,7 +194,7 @@ npm run check          # typecheck + 测试 + 打包视图
 npm pack               # 生成可安装的 tarball
 ```
 
-包内容：`lib/`（Host 与 Client 构建产物及声明）、`cordis.patch.yml`、`compatibility.json`、`locale/*.json`、`icon.svg`、文档与许可证。
+包内容：`lib/`（Host 与 Client 构建产物及声明）、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、文档与许可证。
 
 ## 许可
 
