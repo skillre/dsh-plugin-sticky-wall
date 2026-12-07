@@ -7,7 +7,7 @@ import type { ClientLocaleLike } from '../src/client/contracts.js'
 import { en, textOf } from '../src/client/text.js'
 import type { Translate } from '../src/client/text.js'
 import { ConfirmDialog, WallPage } from '../src/client/view.jsx'
-import { CENTRE_RESERVE, WIDTH_PX, type Note, type WallSnapshot } from '../src/types.js'
+import { CENTRE_RESERVE, WIDTH_PX, edgeKey, type Note, type WallSnapshot } from '../src/types.js'
 import { WALL_CSS } from '../src/client/styles.js'
 import {
   SHEET_DEFAULT,
@@ -2125,5 +2125,124 @@ describe('canvas association layer', () => {
 
     act(() => { window.dispatchEvent(pointer('pointerup', 100, 100)) })
     await waitFor(() => expect(world.getAttribute('data-links-faded')).toBeNull())
+  })
+})
+
+/**
+ * Selection on the canvas: the rules the whole "click a card to see what it is
+ * connected to" behaviour rests on. One-hop only, no dimming for an isolated
+ * card, and every way the selection can end (blank paper, Escape, a filter, a
+ * drag's trailing click).
+ */
+describe('canvas selection', () => {
+  function threeNotes(): [Note, Note, Note] {
+    return [
+      makeNote({ id: 'note-a', body: 'first', layout: { x: 0, y: 0, rotate: 0, width: 'md' } }),
+      makeNote({ id: 'note-b', body: 'second', layout: { x: 400, y: 0, rotate: 0, width: 'md' } }),
+      makeNote({ id: 'note-c', body: 'third', layout: { x: 0, y: 400, rotate: 0, width: 'md' } }),
+    ]
+  }
+
+  function card(id: string): HTMLElement {
+    return document.querySelector(`.skw-note[data-note-id="${id}"]`) as HTMLElement
+  }
+
+  function selectableApi(notes: Note[], links: Array<{ from: string; to: string }>) {
+    return makeApi({ list: async () => ({ ...snapshot(notes), links }) })
+  }
+
+  async function renderWall(notes: Note[], links: Array<{ from: string; to: string }>): Promise<void> {
+    render(<WallPage api={selectableApi(notes, links)} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(notes.length))
+  }
+
+  it('highlights the selected card, its one-hop neighbours and only those edges', async () => {
+    const [first, second, third] = threeNotes()
+    await renderWall([first, second, third], [{ from: first.id, to: second.id }, { from: second.id, to: third.id }])
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    fireEvent.click(card(first.id))
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('focus'))
+    expect(card(second.id).getAttribute('data-tone')).toBe('related')
+    expect(card(third.id).getAttribute('data-tone')).toBe('dim')
+
+    const firstEdge = document.querySelector(`g[data-key="${edgeKey(first.id, second.id)}"]`)
+    const farEdge = document.querySelector(`g[data-key="${edgeKey(second.id, third.id)}"]`)
+    expect(firstEdge?.getAttribute('data-tone')).toBe('related')
+    expect(farEdge?.getAttribute('data-tone')).toBe('dim')
+  })
+
+  it('does not dim the wall when the selected card has no associations', async () => {
+    const [first, second] = threeNotes()
+    await renderWall([first, second], [])
+
+    fireEvent.click(card(first.id))
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('focus'))
+    expect(card(second.id).getAttribute('data-tone')).toBe('normal')
+    expect(document.querySelectorAll('.skw-note[data-tone="dim"]')).toHaveLength(0)
+  })
+
+  it('clears the selection on blank paper and on Escape', async () => {
+    const [first, second] = threeNotes()
+    await renderWall([first, second], [{ from: first.id, to: second.id }])
+
+    fireEvent.click(card(first.id))
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('focus'))
+
+    fireEvent.click(document.querySelector('.skw-canvas') as HTMLElement)
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('normal'))
+    expect(card(second.id).getAttribute('data-tone')).toBe('normal')
+
+    fireEvent.click(card(first.id))
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('focus'))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('normal'))
+  })
+
+  it('drops a selection that the search or filter hides', async () => {
+    const [first, second, third] = threeNotes()
+    await renderWall([first, second, third], [{ from: first.id, to: second.id }])
+
+    fireEvent.click(card(first.id))
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('focus'))
+
+    // "third" matches only note-c, so the selected note-a disappears.
+    fireEvent.change(document.querySelector('.skw-search') as HTMLInputElement, { target: { value: 'third' } })
+    await waitFor(() => expect(document.querySelector(`[data-note-id="${first.id}"]`)).toBeNull())
+    expect(document.querySelectorAll('.skw-note[data-tone="focus"], .skw-note[data-tone="dim"]')).toHaveLength(0)
+    expect(card(third.id).getAttribute('data-tone')).toBe('normal')
+  })
+
+  it('selects an edge, highlights its endpoints and dims the rest', async () => {
+    const [first, second, third] = threeNotes()
+    await renderWall([first, second, third], [{ from: first.id, to: second.id }, { from: second.id, to: third.id }])
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    const hit = document.querySelector(`g[data-key="${edgeKey(first.id, second.id)}"] .skw-link-hit`) as SVGPathElement
+    fireEvent.click(hit)
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('related'))
+    expect(card(second.id).getAttribute('data-tone')).toBe('related')
+    expect(card(third.id).getAttribute('data-tone')).toBe('dim')
+    expect(document.querySelector(`g[data-key="${edgeKey(first.id, second.id)}"]`)?.getAttribute('data-tone')).toBe('focus')
+    expect(document.querySelector(`g[data-key="${edgeKey(second.id, third.id)}"]`)?.getAttribute('data-tone')).toBe('dim')
+  })
+
+  it('does not select a card that was dragged', async () => {
+    const [first, second] = threeNotes()
+    await renderWall([first, second], [{ from: first.id, to: second.id }])
+    const pointer = (type: string, x: number, y: number): Event => {
+      const event = new Event(type, { bubbles: true })
+      Object.assign(event, { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y })
+      return event
+    }
+    const dragged = card(first.id)
+    act(() => { dragged.dispatchEvent(pointer('pointerdown', 100, 100)) })
+    act(() => {
+      window.dispatchEvent(pointer('pointermove', 160, 150))
+      window.dispatchEvent(pointer('pointerup', 160, 150))
+    })
+    // The browser would now dispatch the click that ended the gesture.
+    fireEvent.click(card(first.id))
+    await waitFor(() => expect(document.querySelectorAll('.skw-note[data-tone="focus"]')).toHaveLength(0))
   })
 })

@@ -41,11 +41,26 @@ export interface LinkLayerProps {
   zoom: number
   /** The selected edge's key, if any. Only that edge draws its label. */
   focusKey?: string | null | undefined
+  /** The selected note's id, if any; its incident edges are the related ones. */
+  focusId?: string | null | undefined
+  /**
+   * Whether edges unrelated to `focusId` should dim.
+   *
+   * False for a selected note with no visible neighbours: dimming the entire
+   * wall because the user clicked an isolated card reads as a broken state, so
+   * the page keeps everything normal and only marks the card itself.
+   */
+  dimmed?: boolean | undefined
+  /** Called when the user clicks an edge's hit target. */
+  onSelect?: ((key: string) => void) | undefined
 }
 
 /** One drawable curve, with everything the layer needs at render time. */
 interface RenderLink {
   key: string
+  /** Endpoint ids, kept for the related/dim tone of a selected note. */
+  from: string
+  to: string
   label: string | undefined
   geometry: LinkGeometry
 }
@@ -57,7 +72,7 @@ interface RenderLink {
  * every endpoint missing from `boxes`. An empty SVG would still be a hit-test
  * surface and a compositing layer, so it is deliberately not mounted.
  */
-export function LinkLayer({ links, boxes, zoom, focusKey = null }: LinkLayerProps): JSX.Element | null {
+export function LinkLayer({ links, boxes, zoom, focusKey = null, focusId = null, dimmed = false, onSelect }: LinkLayerProps): JSX.Element | null {
   const items = useMemo<RenderLink[]>(() => {
     const next: RenderLink[] = []
     for (const link of links) {
@@ -68,7 +83,7 @@ export function LinkLayer({ links, boxes, zoom, focusKey = null }: LinkLayerProp
       // when it is reused with an unfiltered graph.
       if (from === undefined || to === undefined) continue
       const key = edgeKey(link.from, link.to)
-      next.push({ key, label: link.label, geometry: linkGeometry(from, to, key) })
+      next.push({ key, from: link.from, to: link.to, label: link.label, geometry: linkGeometry(from, to, key) })
     }
     // Stable DOM order, so a re-render does not shuffle nodes and reset CSS
     // transitions (and so two screenshots of the same wall match).
@@ -105,12 +120,35 @@ export function LinkLayer({ links, boxes, zoom, focusKey = null }: LinkLayerProp
     >
       {items.map((item) => {
         const focused = focusKey === item.key
+        const related = focusId !== null && (item.from === focusId || item.to === focusId)
+        // A selected link wins over a selected note: the two cannot both be
+        // active, but computing one tone keeps the CSS contract single-valued.
+        const tone = focusKey !== null
+          ? (focused ? 'focus' : 'dim')
+          : focusId !== null
+            ? (related ? 'related' : dimmed ? 'dim' : 'normal')
+            : 'normal'
         return (
-          <g key={item.key} className="skw-link" data-key={item.key} data-focus={focused ? 'true' : undefined}>
+          <g
+            key={item.key}
+            className="skw-link"
+            data-key={item.key}
+            data-tone={tone}
+            data-focus={focused ? 'true' : undefined}
+          >
             {/* A wide transparent stroke makes the line clickable without making
                 it look thick; the root SVG is pointer-events:none, and this path
                 is the one targetable descendant. */}
-            <path className="skw-link-hit" d={item.geometry.d} strokeWidth={hitWidth} />
+            <path
+              className="skw-link-hit"
+              d={item.geometry.d}
+              strokeWidth={hitWidth}
+              onPointerDown={onSelect === undefined ? undefined : (event) => { event.stopPropagation() }}
+              onClick={onSelect === undefined ? undefined : (event) => {
+                event.stopPropagation()
+                onSelect(item.key)
+              }}
+            />
             <path className="skw-link-line" d={item.geometry.d} strokeWidth={LINE_WIDTH / safeZoom} />
             <circle className="skw-link-dot" cx={item.geometry.start.x} cy={item.geometry.start.y} r={dotRadius} />
             <circle className="skw-link-dot" cx={item.geometry.end.x} cy={item.geometry.end.y} r={dotRadius} />

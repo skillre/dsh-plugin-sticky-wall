@@ -36,7 +36,7 @@
  */
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CENTRE_RESERVE, LIMITS, WIDTH_PX, type CentreReserve, type Link, type Note, type NoteColor, type NoteLayout, type NotePatch, type NoteWidth, type WallCounts } from '../types.js'
+import { CENTRE_RESERVE, LIMITS, WIDTH_PX, edgeKey, type CentreReserve, type Link, type Note, type NoteColor, type NoteLayout, type NotePatch, type NoteWidth, type WallCounts } from '../types.js'
 import type { ClientApi } from './api.js'
 import { ActionError } from './api.js'
 import type { ClientLocaleLike } from './contracts.js'
@@ -71,6 +71,27 @@ type Sort = 'pinned' | 'created' | 'updated'
 type ViewMode = 'canvas' | 'grid' | 'list'
 /** Where a card is being rendered: the free canvas or the flowing grid. */
 type Surface = 'canvas' | 'grid'
+
+/**
+ * How a card/edge is painted relative to the current selection.
+ *
+ * `normal` is the resting wall; `focus` is the selected note or edge; `related`
+ * is a one-hop neighbour (or, for an edge selection, its two endpoints). `dim`
+ * is everything else while a selection is active.
+ */
+type NoteTone = 'normal' | 'related' | 'focus' | 'dim'
+
+/**
+ * What the user has selected on the canvas.
+ *
+ * A selection is VIEW state: it is not persisted, not sent to the Host and not
+ * shared between windows. An edge is addressed by its undirected key so a reload
+ * that reorders the graph keeps the same edge selected.
+ */
+type Selection =
+  | { kind: 'note'; id: string }
+  | { kind: 'link'; key: string }
+  | null
 
 /** One draft the composer edits; a null id means "new note". */
 interface Draft {
@@ -561,6 +582,8 @@ interface CardActions {
   remove(note: Note): void
   resize(note: Note, width: NoteWidth): void
   drag(note: Note, event: React.PointerEvent<HTMLElement>): void
+  /** Select the card (canvas only); a drag that moved suppresses this click. */
+  select(note: Note): void
 }
 
 /**
@@ -580,6 +603,7 @@ const NoteCard = memo(function NoteCard({
   locale,
   actions,
   arrived = false,
+  tone = 'normal',
 }: {
   note: Note
   index: number
@@ -589,6 +613,8 @@ const NoteCard = memo(function NoteCard({
   actions: CardActions
   /** True for one beat after the note was created, to play the arrival pop. */
   arrived?: boolean
+  /** How the card paints relative to the current selection (canvas only). */
+  tone?: NoteTone
 }): JSX.Element {
   const layout = layoutOf(note, index)
   /**
@@ -626,10 +652,19 @@ const NoteCard = memo(function NoteCard({
       data-archived={note.archived}
       data-width={layout.width}
       data-arrived={arrived}
+      data-tone={tone}
       style={style}
       aria-label={note.title || plainTextSummary(note.body, 60)}
       tabIndex={0}
       onPointerDown={(event) => actions.drag(note, event)}
+      onClick={(event) => {
+        // A click on one of the card's own buttons is that button's business;
+        // selecting on the way through would make every pin/archive click also
+        // rearrange the wall's highlight state.
+        if (surface !== 'canvas') return
+        if (event.target instanceof HTMLElement && event.target.closest('button') !== null) return
+        actions.select(note)
+      }}
       onDoubleClick={() => actions.edit(note)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
@@ -729,6 +764,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    * canvas filters them to visible notes before drawing.
    */
   const [links, setLinks] = useState<Link[]>([])
+  /** What is selected on the canvas; see {@link Selection}. */
+  const [selection, setSelection] = useState<Selection>(null)
   /**
    * The wall's real composition, as counted by the Host.
    *
@@ -876,6 +913,17 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     lastX: number
     lastY: number
   } | null>(null)
+
+  /**
+   * A click that must not also change the selection.
+   *
+   * A drag ends with a `pointerup`, and the browser then dispatches a `click` on
+   * the same element. Without a one-shot guard, releasing a card after moving it
+   * would select it as well — or, on empty paper, clear the selection the user
+   * just made by panning. The flags are cleared on the next task.
+   */
+  const ignoreCardClick = useRef(false)
+  const ignoreCanvasClick = useRef(false)
 
   /**
    * The latest mutation runner for the pointer loop.
@@ -1264,6 +1312,102 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     }
     return boxes
   }, [visible, stableIndex])
+
+  /**
+   * The selected note, clamped to what is visible.
+   *
+   * Kept derived (rather than copied into state) so a filter, an external delete
+   * or a reload cannot leave the selection pointing at a card that is gone; the
+   * effect below removes the stale selection itself on the next commit.
+   */
+  const selectedNoteId = selection?.kind === 'note' && visible.some((note) => note.id === selection.id)
+    ? selection.id
+    : null
+  /** The selected edge, matched by its undirected key and only among visible edges. */
+  const selectedLink = useMemo(() => {
+    if (selection?.kind !== 'link') return null
+    return visibleLinks.find((link) => edgeKey(link.from, link.to) === selection.key) ?? null
+  }, [selection, visibleLinks])
+
+  /**
+   * The ONE-HOP neighbourhood of the selection.
+   *
+   * For a selected note: the notes on the other end of its visible edges. For a
+   * selected edge: its two endpoints. Archived/filtered-out notes are absent
+   * from `visibleLinks`, so they cannot keep the rest of the wall dimmed while
+   * they are hidden.
+   */
+  const relatedIds = useMemo(() => {
+    const related = new Set<string>()
+    if (selectedNoteId !== null) {
+      for (const link of visibleLinks) {
+        if (link.from === selectedNoteId) related.add(link.to)
+        else if (link.to === selectedNoteId) related.add(link.from)
+      }
+    } else if (selectedLink !== null) {
+      related.add(selectedLink.from)
+      related.add(selectedLink.to)
+    }
+    return related
+  }, [selectedNoteId, selectedLink, visibleLinks])
+
+  /**
+   * Whether the rest of the wall should recede.
+   *
+   * A selected note with NO visible neighbours does not dim anything: clicking
+   * an isolated card would otherwise turn the whole wall grey and read as a
+   * broken state. A selected edge always dims the rest — its endpoints are
+   * necessarily visible.
+   */
+  const relatedVisible = selectedLink !== null || (selectedNoteId !== null && relatedIds.size > 0)
+  const focusKey = selectedLink === null ? null : edgeKey(selectedLink.from, selectedLink.to)
+
+  /** The tone one card paints in, given the current selection. */
+  const toneOf = (noteId: string): NoteTone => {
+    if (selectedLink !== null) {
+      return noteId === selectedLink.from || noteId === selectedLink.to ? 'related' : 'dim'
+    }
+    if (selectedNoteId !== null) {
+      if (noteId === selectedNoteId) return 'focus'
+      if (relatedIds.has(noteId)) return 'related'
+      return relatedVisible ? 'dim' : 'normal'
+    }
+    return 'normal'
+  }
+
+  // A selection that a filter, a search or an external delete removed must not
+  // keep a stale card dimming the wall. This runs after the commit that hid it,
+  // so it never fights the render that produced the new list.
+  useEffect(() => {
+    if (selection === null) return
+    if (selection.kind === 'note') {
+      if (!visible.some((note) => note.id === selection.id)) setSelection(null)
+      return
+    }
+    if (!visibleLinks.some((link) => edgeKey(link.from, link.to) === selection.key)) setSelection(null)
+  }, [selection, visible, visibleLinks])
+
+  // Selection is a canvas affordance; the grid and list are for reading and
+  // editing, where dimming cards would only make text harder to read.
+  useEffect(() => {
+    if (view !== 'canvas' && selection !== null) setSelection(null)
+  }, [view, selection])
+
+  // Escape clears the selection. The sheet's own Escape handler still runs (it
+  // is wired to the dialog), but a key typed into an input must never reach the
+  // canvas rule — otherwise pressing Escape while renaming a note would look
+  // like it did nothing.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (event.target instanceof HTMLElement) {
+        if (event.target.closest('input, textarea, [contenteditable="true"], .skw-scrim') !== null) return
+      }
+      setSelection(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   /**
    * The greeting above the capture field.
@@ -2013,6 +2157,13 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       const panning = pan.current
       if (panning !== null && event.pointerId === panning.pointerId) {
         pan.current = null
+        // A pan is not a click: moving the paper must not clear the selection
+        // the user just made. The flag is consumed by the canvas click and
+        // cleared on the next task, after that click has had its chance.
+        if (Math.hypot(panning.lastX - panning.startX, panning.lastY - panning.startY) >= DRAG_THRESHOLD) {
+          ignoreCanvasClick.current = true
+          setTimeout(() => { ignoreCanvasClick.current = false }, 0)
+        }
         // A pan that ends inside the same frame never got painted: cancelling
         // the pending frame would silently drop the whole gesture, which is
         // exactly what a quick flick does. Apply the final offset instead.
@@ -2049,6 +2200,11 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         release()
         return
       }
+      // A drag is not a click: the browser dispatches a click after the
+      // pointerup, and selecting the card the user just moved would be both
+      // surprising and visually noisy. Consume that one click.
+      ignoreCardClick.current = true
+      setTimeout(() => { ignoreCardClick.current = false }, 0)
       const dx = (current.lastX - current.startX) / zoomNow
       const dy = (current.lastY - current.startY) / zoomNow
       // The card keeps the tilt and width it had: a drag only changes where it
@@ -2111,6 +2267,12 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       })
     },
     drag: startDrag,
+    select: (note) => {
+      // A click that follows a moving drag is the browser's tail, not a
+      // selection gesture.
+      if (ignoreCardClick.current) return
+      setSelection({ kind: 'note', id: note.id })
+    },
   }
   const actions = useMemo<CardActions>(() => ({
     edit: (note) => latestActions.current?.edit(note),
@@ -2118,6 +2280,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     remove: (note) => latestActions.current?.remove(note),
     resize: (note, width) => latestActions.current?.resize(note, width),
     drag: (note, event) => latestActions.current?.drag(note, event),
+    select: (note) => latestActions.current?.select(note),
   }), [])
 
   return (
@@ -2148,12 +2311,33 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
             {visible.length === 0 && <p className="skw-list-empty">{emptyCopy}</p>}
           </div>
         ) : (
-          <div ref={bindViewport} className="skw-canvas" data-zoomed={zoom !== 1} onPointerDown={startPan}>
+          <div
+            ref={bindViewport}
+            className="skw-canvas"
+            data-zoomed={zoom !== 1}
+            onPointerDown={startPan}
+            onClick={(event) => {
+              if (ignoreCanvasClick.current) return
+              const target = event.target as HTMLElement | null
+              // Cards, edges and the centrepiece own their own clicks. Only the
+              // empty paper clears the selection.
+              if (target !== null && target.closest('.skw-note, .skw-links, .skw-centre') !== null) return
+              setSelection(null)
+            }}
+          >
             <div ref={worldRef} className="skw-world">
-              <LinkLayer links={visibleLinks} boxes={cardBoxes} zoom={zoom} />
+              <LinkLayer
+                links={visibleLinks}
+                boxes={cardBoxes}
+                zoom={zoom}
+                focusId={selectedNoteId}
+                focusKey={focusKey}
+                dimmed={relatedVisible}
+                onSelect={(key) => setSelection({ kind: 'link', key })}
+              />
               {visible.map((note) => (
                 <NoteCard key={note.id} note={note} index={indexOf(note)} surface="canvas" t={t} locale={activeLocale}
-                  actions={actions} arrived={note.id === arrivedId} />
+                  actions={actions} arrived={note.id === arrivedId} tone={toneOf(note.id)} />
               ))}
             </div>
 

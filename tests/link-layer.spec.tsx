@@ -117,3 +117,42 @@ describe('LinkLayer', () => {
     expect([...reversed.container.querySelectorAll('g.skw-link')].map((group) => group.getAttribute('data-key'))).toEqual(keys)
   })
 })
+
+describe('LinkLayer selection tones', () => {
+  it('marks the incident edges related and the rest dim around a focused note', () => {
+    const map = boxes([['a', 0, 0], ['b', 300, 0], ['c', 0, 300]])
+    const { container } = render(
+      <LinkLayer
+        links={[{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }]}
+        boxes={map}
+        zoom={1}
+        focusId="a"
+        dimmed
+      />,
+    )
+    const groups = [...container.querySelectorAll('g.skw-link')]
+    const byKey = new Map(groups.map((group) => [group.getAttribute('data-key'), group]))
+    expect(byKey.get(edgeKey('a', 'b'))?.getAttribute('data-tone')).toBe('related')
+    expect(byKey.get(edgeKey('b', 'c'))?.getAttribute('data-tone')).toBe('dim')
+  })
+
+  it('keeps every edge normal for a focused note with nothing related, and focuses a selected edge', () => {
+    const map = boxes([['a', 0, 0], ['b', 300, 0], ['c', 0, 300]])
+    const plain = render(<LinkLayer links={[{ from: 'b', to: 'c' }]} boxes={map} zoom={1} focusId="a" dimmed={false} />)
+    expect(plain.container.querySelector('g.skw-link')?.getAttribute('data-tone')).toBe('normal')
+    cleanup()
+
+    const selected = render(
+      <LinkLayer
+        links={[{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }]}
+        boxes={map}
+        zoom={1}
+        focusKey={edgeKey('a', 'b')}
+      />,
+    )
+    const groups = [...selected.container.querySelectorAll('g.skw-link')]
+    const byKey = new Map(groups.map((group) => [group.getAttribute('data-key'), group]))
+    expect(byKey.get(edgeKey('a', 'b'))?.getAttribute('data-tone')).toBe('focus')
+    expect(byKey.get(edgeKey('b', 'c'))?.getAttribute('data-tone')).toBe('dim')
+  })
+})

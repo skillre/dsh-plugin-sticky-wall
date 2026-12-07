@@ -117,6 +117,13 @@ export const WALL_CSS = `
 .skw-links[data-density="dense"] .skw-link-dot { opacity: .25; }
 .skw-link[data-focus="true"] .skw-link-line { opacity: 1; stroke: var(--dsw-alias-brand-primary); }
 .skw-link[data-focus="true"] .skw-link-dot { fill: var(--dsw-alias-brand-primary); opacity: 1; }
+.skw-link[data-tone="related"] .skw-link-line {
+  opacity: .95;
+  stroke: color-mix(in srgb, var(--dsw-alias-brand-primary) 65%, var(--dsw-alias-label-tertiary));
+}
+.skw-link[data-tone="related"] .skw-link-dot { fill: var(--dsw-alias-brand-primary); opacity: .9; }
+.skw-link[data-tone="dim"] .skw-link-line { opacity: .1; }
+.skw-link[data-tone="dim"] .skw-link-dot { opacity: .1; }
 /* While a card is dragged its curve geometry is stale; fade the whole layer
    rather than letting a thread snap. */
 .skw-world[data-links-faded="true"] .skw-links { opacity: .08; }
@@ -407,7 +414,7 @@ export const WALL_CSS = `
      makes the wall read as paper rather than as flat rectangles. */
   box-shadow: 0 1px 2px var(--dsw-alias-bg-mask-2), 0 6px 16px -8px var(--skw-note-glow);
   cursor: default;
-  transition: box-shadow .18s ease, transform .18s ease, opacity .18s ease;
+  transition: box-shadow .18s ease, transform .18s ease, opacity .18s ease, filter .18s ease;
   break-inside: avoid; -webkit-column-break-inside: avoid;
   margin: 0 0 14px;
 }
@@ -420,6 +427,21 @@ export const WALL_CSS = `
 /* Pinned notes get a colored left rail instead of just a heavier shadow, so
    "pinned" is legible at a glance across the wall. */
 .skw-note[data-pinned="true"]::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--skw-note-accent); }
+/* Selection on the canvas: a ring for the selected card, a quieter ring for its
+   one-hop neighbours, and a wash-out for everything else. The outlines sit
+   outside the rounded border, so they never cover the note's own text. */
+.skw-canvas .skw-note[data-tone="related"] {
+  outline: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+  outline-offset: 2px;
+}
+.skw-canvas .skw-note[data-tone="focus"] {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.skw-canvas .skw-note[data-tone="dim"] {
+  opacity: .3;
+  filter: saturate(.6);
+}
 /* Two rows: the action bar owns the top-right line, the title owns a full-width
    line below it. Keeping them separate means a long title wraps only on its own
    width, and the action bar reserves its height so hover never reflows text. */
