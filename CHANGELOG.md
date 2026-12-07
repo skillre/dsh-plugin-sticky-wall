@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0
+
+### Minor Changes
+
+- Grant every live agent Session write access to the notes directory, so revising a note with the file tools no longer costs a permission prompt per edit.
+
+  **Why.** `sticky_wall`'s `read` returns each note's real `.md` path, and the natural way to revise a note's prose is `edit` on that file. A Session started in another working directory runs under `workspace-write`, whose writable set is that Session's own directory, so the edit came back as `FS_SANDBOX_DENIED` with a one-shot escalation hint — and DSH deliberately grants no allow-always rule, so the user was asked again on every single edit. The recorded session shows what that costs: the agent weighed the prompt, judged a convenience append not worth interrupting the user for, and dropped the note instead.
+
+  **What changed.** The Host's shared sandbox policy now learns about this one directory. On mount, and for each `agent/created` after that, the plugin calls `ctx.sandboxPolicy.registerWritableRoot(session, notesDir)`: that Session may then write the notes directory, while everything else stays confined exactly as before. Enrolment is per Session and idempotent; a resumed or forked Session is a new object and is enrolled again. The notes directory exists before the first grant is published, because the host resolves every extra root on every confined call — a grant pointing at a directory still being created would fail unrelated writes, not just note ones. Every registration is released with the plugin's Fiber.
+
+  **Compatibility.** No new required service. A deployment without a file sandbox (no `sandboxPolicy`), or a DSH whose policy service predates `registerWritableRoot`, keeps the old behaviour: the wall works, a direct edit stays confined, and the per-edit prompt remains. A `read-only` Session stays read-only. On Windows the grant covers file tools only, not sandboxed processes. The README's "add the notes directory to your profile's `additionalWritableRoots`" workaround is gone — the plugin does it per Session by itself.
+
 ## 0.10.0
 
 ### Patch Changes

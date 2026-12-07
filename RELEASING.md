@@ -1,20 +1,27 @@
 # Releasing @skillre/dsh-plugin-sticky-wall
 
-Push to `main`. That is the whole procedure.
+A tag is the release; pushing to `main` runs CI and publishes nothing.
 
-`.github/workflows/release.yml`:
+```sh
+npm run check
+npm version patch   # or minor / major — writes package.json and tags vX.Y.Z together
+git push --follow-tags
+```
 
-1. bumps the patch version and commits it back as `chore(release): x.y.z`
-2. runs `npm run check` and packs the tarball
+`.github/workflows/release.yml` then runs, on the `v*` tag:
+
+1. verifies the tag and `package.json` name the same version
+2. builds, runs `npm run check` and packs the tarball
 3. waits for **one** approval on the `npm-publish` environment
-4. publishes with npm Trusted Publishing, then creates the tag and GitHub release
+4. publishes with npm Trusted Publishing, then creates the tag's GitHub release
 
 ## Version numbers
 
 | Change | Who moves it |
 |---|---|
-| fix or small feature | the workflow, patch digit |
-| breaking change | a human, before pushing |
+| fix | `npm version patch` |
+| feature | `npm version minor` |
+| breaking change | `npm version major` |
 
 ## First publish
 

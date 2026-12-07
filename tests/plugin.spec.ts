@@ -79,6 +79,54 @@ describe('@skillre/dsh-plugin-sticky-wall', () => {
     expect(definitions).toEqual([])
   })
 
+  it('grants every agent Session write access to the notes directory', async () => {
+    // The wall hands out each note's real path, so an agent revises prose with
+    // the file tools; under `workspace-write` that write is denied unless the
+    // Host's shared sandbox policy is told about this directory.
+    const registrations: Array<{ id: string; directory: string }> = []
+    // One Agent object per live agent, as the Host registry returns it.
+    const liveAgent = { session: { id: 'live-session' } }
+    const listeners: Array<(payload: { agent: { session: { id: string } } }) => void> = []
+    const notesDir = await mkdtemp(join(tmpdir(), 'sw-grant-'))
+    const ctx = {
+      logger: { error: () => {}, warn: () => {} },
+      get: (key: string) => {
+        if (key === 'connection') return { fetch: { register: () => async () => {} } }
+        if (key === 'sandboxPolicy') {
+          return {
+            registerWritableRoot: (session: { id: string }, directory: string) => {
+              registrations.push({ id: session.id, directory })
+              return () => {}
+            },
+          }
+        }
+        if (key === 'agents') return { list: () => [liveAgent] }
+        return undefined
+      },
+      on: (name: string, listener: (payload: { agent: { session: { id: string } } }) => void) => {
+        listeners.push(listener)
+        return () => {}
+      },
+      effect: (callback: () => unknown) => {
+        const dispose = callback()
+        return typeof dispose === 'function' ? dispose : () => {}
+      },
+    }
+    /** Wait for the notes directory to open and its grant to be published. */
+    const waitFor = async (predicate: () => boolean): Promise<void> => {
+      for (let attempt = 0; attempt < 200 && !predicate(); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+    }
+    ;(plugin.apply as (context: unknown, config?: unknown) => void)(ctx, { enableAgentTool: false, notesDir })
+    await waitFor(() => registrations.length === 1)
+    expect(registrations).toEqual([{ id: 'live-session', directory: notesDir }])
+
+    listeners[0]!({ agent: { session: { id: 'next-session' } } })
+    await waitFor(() => registrations.length === 2)
+    expect(registrations.map((entry) => entry.id)).toEqual(['live-session', 'next-session'])
+  })
+
   it('registers the route, opens the notes directory and releases it on disposal', async () => {
     const disposers: Array<() => void> = []
     const routes: Array<{ path: string }> = []

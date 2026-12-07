@@ -4,9 +4,9 @@
  * Ownership split: this half owns the durable notes (one `.md` file per note on
  * disk) and the Connection route the Client renders from; the Client half owns
  * only view state. Everything registered here — the optional domain migration,
- * the exact Fetch route, and the optional agent tool — belongs to this
- * plugin's Fiber, so stopping or updating the row releases all of them with no
- * residue.
+ * the exact Fetch route, the optional agent tool, and the notes-directory write
+ * grant for live agent Sessions — belongs to this plugin's Fiber, so stopping or
+ * updating the row releases all of them with no residue.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { Config } from './config.js';

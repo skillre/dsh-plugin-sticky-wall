@@ -4,9 +4,9 @@
  * Ownership split: this half owns the durable notes (one `.md` file per note on
  * disk) and the Connection route the Client renders from; the Client half owns
  * only view state. Everything registered here — the optional domain migration,
- * the exact Fetch route, and the optional agent tool — belongs to this
- * plugin's Fiber, so stopping or updating the row releases all of them with no
- * residue.
+ * the exact Fetch route, the optional agent tool, and the notes-directory write
+ * grant for live agent Sessions — belongs to this plugin's Fiber, so stopping or
+ * updating the row releases all of them with no residue.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -15,6 +15,8 @@ import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { Config, resolveConfig, resolveNotesDir } from './config.js'
 import type { WallConfig } from './config.js'
+import { grantNotesDirectory } from './grant.js'
+import type { AgentEventFacility, AgentRegistryFacility, WritableRootRegistry } from './grant.js'
 import { StickyWallStore } from './store.js'
 import type { DomainHandle } from './store.js'
 import { createExecuteRoute } from './transport.js'
@@ -378,6 +380,36 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
   }, 'skillre-sticky-wall agent tool')
 }
 
+/**
+ * Enrol every live agent Session in writing the notes directory.
+ *
+ * Reads of a note are never sandboxed, but the wall hands the model each note's
+ * real `.md` path, so revising prose through the file tools is a normal thing to
+ * do. Under `workspace-write` a Session started in another working directory may
+ * not write outside its own directory, and the only way through is a per-edit
+ * escalation the user has to confirm. The Host's shared sandbox policy is the
+ * supported place to pre-authorise one directory instead, so this plugin adds the
+ * notes directory to the Sessions it can see and keeps everything else confined.
+ *
+ * Both services are read optionally. A profile that fences nothing (`fs-local`)
+ * mounts no `sandboxPolicy`, and a DSH older than the registration API exposes a
+ * policy service without it; in either case the wall keeps working and a direct
+ * edit stays confined exactly as it was before this feature existed.
+ */
+function installNotesWriteGrant(ctx: Context, notesDir: string, ready: Promise<StickyWallStore>): void {
+  grantNotesDirectory({
+    directory: notesDir,
+    directoryReady: ready,
+    policy: service<WritableRootRegistry>(ctx, 'sandboxPolicy'),
+    listLiveAgents: () => service<AgentRegistryFacility>(ctx, 'agents')?.list() ?? [],
+    // `ctx.on` is typed from the Host's event map, which this plugin cannot see;
+    // the runtime surface is the string-keyed one Cordis itself exposes.
+    events: ctx as unknown as AgentEventFacility,
+    effect: (callback, label) => ctx.effect(callback, label),
+    log: (message: string) => ctx.logger?.warn?.(`sticky-wall: ${message}`),
+  })
+}
+
 export function apply(ctx: Context, rawConfig: Partial<WallConfig> = {}): void {
   const config = resolveConfig(rawConfig)
   const connection = service<HostConnection>(ctx, 'connection')
@@ -410,6 +442,8 @@ export function apply(ctx: Context, rawConfig: Partial<WallConfig> = {}): void {
   ctx.effect(() => () => {
     void ready.then((store) => store.close()).catch(() => {})
   }, 'skillre-sticky-wall storage lifetime')
+
+  installNotesWriteGrant(ctx, notesDir, ready)
 
   ctx.effect(
     () =>
