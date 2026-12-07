@@ -475,7 +475,10 @@ try {
   })
   // Back to the editor for the note this harness is about to write.
   await page.evaluate(`(() => {
-    const toggle = [...document.querySelectorAll('button')].find((b) => (b.innerText || '').trim() === '源码');
+    // The reader's way back to the source is the footer's 编辑 since 0.9.11; it
+    // used to be a 源码 toggle in the sheet head. Scope the lookup to the footer
+    // so the card's own 编辑 button behind the scrim can never win.
+    const toggle = [...document.querySelectorAll('.skw-sheet-foot button')].find((b) => (b.innerText || '').trim() === '编辑');
     toggle?.click();
     return !!toggle;
   })()`)
@@ -535,7 +538,10 @@ try {
     detail: nested === null ? 'preview box missing' : `mounted=${nested.editorMounted} display=${nested.editorDisplay} caret=${nested.caret}`,
   })
   await page.evaluate(`(() => {
-    const toggle = [...document.querySelectorAll('button')].find((b) => (b.innerText || '').trim() === '源码');
+    // The reader's way back to the source is the footer's 编辑 since 0.9.11; it
+    // used to be a 源码 toggle in the sheet head. Scope the lookup to the footer
+    // so the card's own 编辑 button behind the scrim can never win.
+    const toggle = [...document.querySelectorAll('.skw-sheet-foot button')].find((b) => (b.innerText || '').trim() === '编辑');
     toggle?.click();
     return !!toggle;
   })()`)
