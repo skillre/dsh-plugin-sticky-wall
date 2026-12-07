@@ -173,6 +173,65 @@ describe('tidy arrangement', () => {
     expect([...first.entries()]).toEqual([...second.entries()])
   })
 
+  it('places linked notes closer together when grouping is asked for', () => {
+    // The design target is "grouped tidy shortens the average edge by at least
+    // 30%". The graph is synthetic but shaped like a real wall: a few hubs and
+    // mostly short chains.
+    const notes = Array.from({ length: 20 }, (_, index) => makeNote({ id: `n${index}`, body: 'body' }))
+    const links = Array.from({ length: 12 }, (_, index) => ({
+      from: `n${index % 20}`,
+      to: `n${(index * 7 + 3) % 20}`,
+    }))
+    const base = arrangeLayouts(notes)
+    const grouped = arrangeLayouts(notes, { group: true, links })
+    const centreOf = (planned: Map<string, NoteLayout>, note: Note): { x: number; y: number } => {
+      const box = footprintOf(note, planned.get(note.id)!)
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    }
+    const meanEdge = (planned: Map<string, NoteLayout>): number => {
+      let total = 0
+      for (const link of links) {
+        const from = centreOf(planned, notes.find((note) => note.id === link.from)!)
+        const to = centreOf(planned, notes.find((note) => note.id === link.to)!)
+        total += Math.hypot(from.x - to.x, from.y - to.y)
+      }
+      return total / links.length
+    }
+    const baseMean = meanEdge(base)
+    const groupedMean = meanEdge(grouped)
+    expect(groupedMean).toBeLessThan(baseMean * 0.7)
+  })
+
+  it('keeps grouped tidy deterministic, collision-free and clear of the reserve', () => {
+    const notes = Array.from({ length: 18 }, (_, index) => makeNote({ id: `n${index}`, body: `body ${index}` }))
+    const links = Array.from({ length: 10 }, (_, index) => ({
+      from: `n${index % 18}`,
+      to: `n${(index * 5 + 2) % 18}`,
+    }))
+    const first = arrangeLayouts(notes, { group: true, links })
+    const second = arrangeLayouts(notes, { group: true, links })
+    expect([...first.entries()]).toEqual([...second.entries()])
+
+    const boxes = notes.map((note) => footprintOf(note, first.get(note.id)!))
+    for (const [index, left] of boxes.entries()) {
+      for (const right of boxes.slice(index + 1)) {
+        const overlapX = left.x < right.x + right.width && right.x < left.x + left.width
+        const overlapY = left.y < right.y + right.height && right.y < left.y + left.height
+        expect(overlapX && overlapY).toBe(false)
+      }
+      expect(intersectsReserve(left, CENTRE_RESERVE)).toBe(false)
+    }
+  })
+
+  it('treats `group: true` without usable edges as the default tidy', () => {
+    const notes = Array.from({ length: 9 }, (_, index) => makeNote({ id: `n${index}`, body: `body ${index}` }))
+    const plain = arrangeLayouts(notes)
+    const linked = arrangeLayouts(notes, { group: true, links: [] })
+    const dangling = arrangeLayouts(notes, { group: true, links: [{ from: 'n0', to: 'absent' }] })
+    expect([...linked.entries()]).toEqual([...plain.entries()])
+    expect([...dangling.entries()]).toEqual([...plain.entries()])
+  })
+
   it('never overlaps two cards on the same shelf', () => {
     const notes = Array.from({ length: 8 }, (_, index) => makeNote({ id: `n${index}`, body: `body ${index}` }))
     const planned = arrangeLayouts(notes)

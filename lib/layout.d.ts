@@ -20,7 +20,7 @@
  * Both halves import this module, so the geometry never drifts between the
  * value the Host persists and the value the Client previews.
  */
-import { type CentreReserve, type Note, type NoteLayout, type NoteWidth, type ReserveRect } from './types.js';
+import { type CentreReserve, type Link, type Note, type NoteLayout, type NoteWidth, type ReserveRect } from './types.js';
 /** Clamp one layout into the declared world bounds. */
 export declare function clampLayout(layout: NoteLayout): NoteLayout;
 /** True when two layouts describe the same position (rounded comparison). */
@@ -131,9 +131,23 @@ export interface Box {
  * move. Notes already at exactly that layout are omitted by the caller, so
  * pressing tidy on an already-tidy wall writes nothing.
  */
-export declare function arrangeLayouts(notes: readonly Note[], options?: {
+export interface ArrangeOptions {
+    /** The clear rectangle the wall must keep free, in world coordinates. */
     centreReserve?: CentreReserve | undefined;
-}): Map<string, NoteLayout>;
+    /**
+     * Cluster related notes instead of ordering purely by card area.
+     *
+     * Default false: the established tidy pass is byte-for-byte unchanged. When
+     * true AND at least one edge connects two of these notes, the packer walks
+     * connected components in turn and prefers slots near already-placed
+     * neighbours. It never guarantees short edges — the packing scores framing
+     * first — but it makes "tidy" stop scattering a graph at random.
+     */
+    group?: boolean | undefined;
+    /** The wall's association graph; only edges between `notes` matter. */
+    links?: readonly Link[] | undefined;
+}
+export declare function arrangeLayouts(notes: readonly Note[], options?: ArrangeOptions): Map<string, NoteLayout>;
 /** Normalize a submitted width preset, defaulting to the middle size. */
 export declare function normalizeWidth(raw: unknown): NoteWidth;
 /**

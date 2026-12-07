@@ -27,6 +27,7 @@ import {
   WIDTHS,
   WIDTH_PX,
   type CentreReserve,
+  type Link,
   type Note,
   type NoteLayout,
   type NoteWidth,
@@ -588,13 +589,38 @@ function remember(box: Box, grid: Map<string, Box[]>): void {
  * move. Notes already at exactly that layout are omitted by the caller, so
  * pressing tidy on an already-tidy wall writes nothing.
  */
-export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?: CentreReserve | undefined } = {}): Map<string, NoteLayout> {
+export interface ArrangeOptions {
+  /** The clear rectangle the wall must keep free, in world coordinates. */
+  centreReserve?: CentreReserve | undefined
+  /**
+   * Cluster related notes instead of ordering purely by card area.
+   *
+   * Default false: the established tidy pass is byte-for-byte unchanged. When
+   * true AND at least one edge connects two of these notes, the packer walks
+   * connected components in turn and prefers slots near already-placed
+   * neighbours. It never guarantees short edges — the packing scores framing
+   * first — but it makes "tidy" stop scattering a graph at random.
+   */
+  group?: boolean | undefined
+  /** The wall's association graph; only edges between `notes` matter. */
+  links?: readonly Link[] | undefined
+}
+
+export function arrangeLayouts(notes: readonly Note[], options: ArrangeOptions = {}): Map<string, NoteLayout> {
   const placed = new Map<string, NoteLayout>()
   if (notes.length === 0) return placed
 
   // Decide each card's rotation and footprint up front: the contour offsets and
   // the collision test both work on the rotated box.
-  const items = notes.map((note) => {
+  interface ArrangeItem {
+    note: Note
+    width: NoteWidth
+    cardWidth: number
+    cardHeight: number
+    rotate: number
+    extent: { width: number; height: number }
+  }
+  const items: ArrangeItem[] = notes.map((note) => {
     const width = note.layout?.width ?? previewWidth(note.id)
     const cardWidth = WIDTH_PX[width]
     const cardHeight = estimateHeight(note, width)
@@ -618,16 +644,106 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
   // with no refit to follow, so it orbits the reserve's real position.
   const reserve: ReserveRect = { ...normalizeReserve(options.centreReserve ?? CENTRE_RESERVE), x: 0, y: 0 }
 
-  // Largest first: the classic first-fit-decreasing heuristic. Big cards claim
-  // the inner frames where there is less room to waste, and small cards fill the
-  // gaps they leave. Ties break on id so the result stays deterministic across
-  // two windows.
-  const ordered = [...items].sort((left, right) => {
-    const areaLeft = left.extent.width * left.extent.height
-    const areaRight = right.extent.width * right.extent.height
+  const byId = (left: ArrangeItem, right: ArrangeItem): number => (left.note.id < right.note.id ? -1 : left.note.id > right.note.id ? 1 : 0)
+  const areaOf = (item: ArrangeItem): number => item.extent.width * item.extent.height
+  const itemById = new Map(items.map((item) => [item.note.id, item]))
+
+  // The graph is built from the supplied edges only; an edge to a note outside
+  // this arrangement is irrelevant to packing it.
+  const noteIds = new Set(items.map((item) => item.note.id))
+  const adjacency = new Map<string, Set<string>>()
+  let connectedEdges = 0
+  if (options.group === true && Array.isArray(options.links)) {
+    for (const link of options.links) {
+      if (!noteIds.has(link.from) || !noteIds.has(link.to) || link.from === link.to) continue
+      connectedEdges += 1
+      if (!adjacency.has(link.from)) adjacency.set(link.from, new Set())
+      if (!adjacency.has(link.to)) adjacency.set(link.to, new Set())
+      adjacency.get(link.from)!.add(link.to)
+      adjacency.get(link.to)!.add(link.from)
+    }
+  }
+  const grouped = options.group === true && connectedEdges > 0
+  const degreeOf = (id: string): number => adjacency.get(id)?.size ?? 0
+
+  /**
+   * Largest first: the classic first-fit-decreasing heuristic.
+   *
+   * This stays the default ordering. In grouped mode the CONTIGUITY of related
+   * cards matters more than area: components are placed one after another (big
+   * components first), and each component is walked breadth-first from its
+   * highest-degree node. That puts graph neighbours next to each other in the
+   * placement sequence, which is how the affinity tie-break below gets a chance
+   * to place them near each other.
+   */
+  const byArea = (left: ArrangeItem, right: ArrangeItem): number => {
+    const areaLeft = areaOf(left)
+    const areaRight = areaOf(right)
     if (areaRight !== areaLeft) return areaRight - areaLeft
-    return left.note.id.localeCompare(right.note.id)
-  })
+    return byId(left, right)
+  }
+  const componentOrder = (): ArrangeItem[] => {
+    const seen = new Set<string>()
+    const components: Array<{ ids: string[]; area: number; minId: string }> = []
+    for (const item of [...items].sort(byId)) {
+      if (seen.has(item.note.id)) continue
+      const ids: string[] = []
+      const stack = [item.note.id]
+      seen.add(item.note.id)
+      while (stack.length > 0) {
+        const id = stack.pop()!
+        ids.push(id)
+        for (const neighbour of adjacency.get(id) ?? []) {
+          if (seen.has(neighbour)) continue
+          seen.add(neighbour)
+          stack.push(neighbour)
+        }
+      }
+      components.push({
+        ids,
+        area: ids.reduce((sum, id) => sum + areaOf(itemById.get(id)!), 0),
+        minId: ids.reduce((min, id) => (id < min ? id : min), ids[0]!),
+      })
+    }
+    components.sort((left, right) => {
+      if (right.area !== left.area) return right.area - left.area
+      return left.minId < right.minId ? -1 : left.minId > right.minId ? 1 : 0
+    })
+
+    const order: ArrangeItem[] = []
+    for (const component of components) {
+      const member = new Set(component.ids)
+      const visited = new Set<string>()
+      const start = [...component.ids]
+        .map((id) => itemById.get(id)!)
+        .sort((left, right) => {
+          const degree = degreeOf(right.note.id) - degreeOf(left.note.id)
+          return degree !== 0 ? degree : byArea(left, right)
+        })[0]!
+      const queue: ArrangeItem[] = [start]
+      while (queue.length > 0) {
+        const next = queue.shift()!
+        if (visited.has(next.note.id)) continue
+        visited.add(next.note.id)
+        order.push(next)
+        const neighbours = [...(adjacency.get(next.note.id) ?? [])]
+          .filter((id) => member.has(id) && !visited.has(id))
+          .map((id) => itemById.get(id)!)
+          .sort((left, right) => {
+            const degree = degreeOf(right.note.id) - degreeOf(left.note.id)
+            return degree !== 0 ? degree : byArea(left, right)
+          })
+        queue.push(...neighbours)
+      }
+      // A component is connected by construction; this is a safety net for a
+      // future edge shape the walker cannot reach, never a normal path.
+      for (const id of [...component.ids].sort()) {
+        if (!visited.has(id)) order.push(itemById.get(id)!)
+      }
+    }
+    return order
+  }
+  const ordered = grouped ? componentOrder() : [...items].sort(byArea)
 
   const grid = new Map<string, Box[]>()
 
@@ -651,7 +767,13 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
    * already sits legally, so it is asked to stay a hair further out, which keeps
    * the rounding of a stored position from reading as a fresh violation.
    */
-  const pick = (item: (typeof items)[number], settled: Map<string, Box[]>, soft: CentreReserve, seed: string): Box | null => {
+  const pick = (
+    item: ArrangeItem,
+    settled: Map<string, Box[]>,
+    soft: CentreReserve,
+    seed: string,
+    affinity: { x: number; y: number } | null,
+  ): Box | null => {
     const { extent } = item
     for (let frame = 0; frame < MAX_FRAMES; frame += 1) {
       const halfWidth = soft.halfWidth + frame * FRAME_STEP
@@ -668,7 +790,7 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
       // A deterministic phase per frame, so two frames' slots do not line up and
       // the same wall always packs to the same coordinates.
       const phase = unit(`${seed}:f${frame}`) * perimeter
-      let best: { box: Box; score: number; shape: number; clearance: number; offset: number } | null = null
+      let best: { box: Box; score: number; shape: number; affinity: number | null; clearance: number; offset: number } | null = null
       for (let slot = 0; slot < slots; slot += 1) {
         const candidate = boxOnContour(contourPoint(halfWidth, halfHeight, phase + (slot / slots) * perimeter), extent)
         if (!clearsReserve(candidate, reserve)) continue
@@ -690,21 +812,43 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
         // directions, and the result was a tall block that framed at 69% where a
         // wide one frames at 90%.
         const shape = Math.abs(Math.log((next.width + 1) / (next.height + 1) / FRAMING_ASPECT))
+        // How close this slot is to the already-placed neighbours of a grouped
+        // card. It is a LATE tie-break on purpose: framing and wall shape must
+        // stay dominant, or "tidy by relation" would trade the whole composition
+        // for short edges. Infinity means "no placed neighbour yet".
+        const affinityDistance = affinity === null
+          ? null
+          : Math.hypot(candidate.x + candidate.width / 2 - affinity.x, candidate.y + candidate.height / 2 - affinity.y)
         // How far this slot sits from the cards already placed. Even distribution
         // is the point of a wall: a slot that hugs one neighbour leaves a hole
         // elsewhere that the NEXT card then has to reach across.
         const clearance = nearestGap(candidate, settled)
         // Nearest-the-origin last, because that is the middle the camera frames.
         const offset = Math.hypot(next.x + next.width / 2, next.y + next.height / 2)
-        const better =
-          best === null ||
-          score > best.score + 1e-9 ||
-          (Math.abs(score - best.score) <= 1e-9 &&
-            (shape < best.shape - 1e-9 ||
-              (Math.abs(shape - best.shape) <= 1e-9 &&
-                (clearance > best.clearance + 1e-9 ||
-                  (Math.abs(clearance - best.clearance) <= 1e-9 && offset < best.offset)))))
-        if (better) best = { box: candidate, score, shape, clearance, offset }
+        // Compare the optional affinity distance without ever doing arithmetic
+        // on `null`/Infinity: `Math.abs(Infinity - Infinity)` is NaN, and a NaN
+        // in this chain silently disables the shape/clearance tie-breaks.
+        let better = false
+        if (best === null) {
+          better = true
+        } else {
+          const previous = best
+          const closer = affinityDistance !== null &&
+            (previous.affinity === null || affinityDistance < previous.affinity - 1e-9)
+          const sameAffinity = affinityDistance === null
+            ? previous.affinity === null
+            : previous.affinity !== null && Math.abs(affinityDistance - previous.affinity) <= 1e-9
+          better =
+            score > previous.score + 1e-9 ||
+            (Math.abs(score - previous.score) <= 1e-9 &&
+              (closer ||
+                (sameAffinity &&
+                  (shape < previous.shape - 1e-9 ||
+                    (Math.abs(shape - previous.shape) <= 1e-9 &&
+                      (clearance > previous.clearance + 1e-9 ||
+                        (Math.abs(clearance - previous.clearance) <= 1e-9 && offset < previous.offset)))))))
+        }
+        if (better) best = { box: candidate, score, shape, affinity: affinityDistance, clearance, offset }
       }
       // The first frame with ANY free slot wins. Walking further out would find
       // roomier slots, and taking them is exactly how a wall grows into a sparse
@@ -714,8 +858,24 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
     return null
   }
 
+  const placedCentres = new Map<string, { x: number; y: number }>()
+  const neighbourCentroid = (id: string): { x: number; y: number } | null => {
+    if (!grouped) return null
+    let sumX = 0
+    let sumY = 0
+    let count = 0
+    for (const neighbour of adjacency.get(id) ?? []) {
+      const centre = placedCentres.get(neighbour)
+      if (centre === undefined) continue
+      sumX += centre.x
+      sumY += centre.y
+      count += 1
+    }
+    return count === 0 ? null : { x: sumX / count, y: sumY / count }
+  }
+
   for (const item of ordered) {
-    const box = pick(item, grid, reserve, item.note.id) ?? {
+    const box = pick(item, grid, reserve, item.note.id, neighbourCentroid(item.note.id)) ?? {
       // Unreachable for a wall inside the note cap; the fallback exists so the
       // function still returns a placement for every note instead of throwing.
       x: -item.extent.width / 2,
@@ -725,6 +885,7 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
     }
     remember(box, grid)
     wall = extendWall(box)
+    placedCentres.set(item.note.id, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
     // The rotated footprint is centred on the card, so the card's own top-left
     // is the footprint centre minus the UNROTATED half size.
     placed.set(
@@ -782,7 +943,7 @@ export function arrangeLayouts(notes: readonly Note[], options: { centreReserve?
     for (const [id] of violators) {
       const item = items.find((candidate) => candidate.note.id === id)
       if (item === undefined) continue
-      const box = pick(item, repairGrid, soft, `${id}:repair`)
+      const box = pick(item, repairGrid, soft, `${id}:repair`, null)
       if (box === null) continue
       remember(box, repairGrid)
       placed.set(
