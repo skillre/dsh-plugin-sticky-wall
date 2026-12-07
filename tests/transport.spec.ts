@@ -33,6 +33,9 @@ const store = {
     return {
       notes: all.filter((note) => includeArchived || !note.archived),
       counts: { total: all.length, live: all.length - archived, archived },
+      // The wall's association graph; empty until the link actions land on the
+      // wire, but the field is part of the snapshot contract already.
+      links: [],
       revision: store.revision,
     }
   },

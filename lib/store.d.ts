@@ -36,11 +36,12 @@
  *   note with `metaError`, but never thrown away.
  *
  * The revision is consequently a FINGERPRINT of the directory — each note file's
- * name, size and timestamps — not a write counter. It changes when a file is
+ * name, size and timestamps, plus the association file's — not a write counter. It changes when a file is
  * written, edited, renamed or removed, whether through this store or not; the
  * Client only needs to know "is this the same wall I already have?".
  */
-import { type CentreReserve, type Note, type NoteInput, type NoteLayout, type NotePatch, type NoteSort, type WallCounts } from './types.js';
+import { type LinksFileError } from './links.js';
+import { type CentreReserve, type Link, type Note, type NoteInput, type NoteLayout, type NotePatch, type NoteSort, type WallCounts } from './types.js';
 /** Failure carrying a stable code the transport maps onto the RPC envelope. */
 export declare class WallError extends Error {
     readonly code: string;
@@ -100,16 +101,31 @@ export interface StoreOptions {
     log?: ((message: string) => void) | undefined;
 }
 /**
+ * Why the wall's association file could not be read completely.
+ *
+ * `malformed` / `newer-version` come from the format module; the rest are
+ * storage-level problems the parser never sees. The Client only needs a stable
+ * token (it shows a generic "relations could not be read" notice), and the Host
+ * log carries the detail. A missing file is NOT a problem: an empty graph.
+ */
+export type LinksProblem = LinksFileError | 'oversized' | 'unreadable' | 'too-many';
+/**
  * The projection a read returns: the notes the caller asked for, the whole-wall
  * counts, and the directory fingerprint they were read at.
  *
  * `counts` is computed over EVERY note, not over `notes`: the default snapshot
  * omits archived notes, so a count derived from the returned array would always
- * report zero archived.
+ * report zero archived. `links` is the wall's whole association graph, pruned to
+ * the notes that still exist, and `linksError` is present only when the file
+ * could not be read completely.
  */
 export interface StoreSnapshot {
     notes: Note[];
     counts: WallCounts;
+    /** The wall's association graph; archived endpoints are kept. */
+    links: Link[];
+    /** Why the links file was incomplete, when it was. */
+    linksError?: LinksProblem | undefined;
     revision: number;
 }
 /** The store facade the Host endpoint and the agent tool share. */
@@ -170,6 +186,52 @@ export declare class StickyWallStore {
     private mutate;
     /** Absolute `.md` path for a note id. */
     pathOf(id: string): string;
+    /** Absolute path of the wall's association file. */
+    private linksPath;
+    /**
+     * Stat `links.json` into the same shape a note scan produces, or `null` when
+     * the wall has no association file.
+     *
+     * A directory or symlink at that name is not the file: only a regular file is
+     * read, exactly like the note scan. A vanished file is the normal "empty
+     * graph" answer; any other stat error is logged once and treated as absent so
+     * a permission problem cannot take the whole wall down.
+     */
+    private statLinksFile;
+    /**
+     * Read the association file, never throwing for bad content.
+     *
+     * The returned `file` is the exact stat the caller should fold into the
+     * fingerprint, so a snapshot's graph and its revision come from the same
+     * observation. Parse problems keep whatever entries were usable and return a
+     * stable problem token; the file itself is never rewritten here.
+     */
+    private loadLinksFile;
+    /**
+     * Persist associations atomically: sibling temp file, then rename over the
+     * target. `serializeLinksFile` normalises and sorts, so a write cannot persist
+     * a duplicate or a self-link.
+     */
+    private writeLinksFile;
+    /**
+     * The links a read may hand out: pruned to existing note files, then capped.
+     *
+     * Pruning against the directory listing (archived notes included) drops edges
+     * to notes that were deleted outside this store. The cap is a client-rendering
+     * guard: a file inside the byte limit can still hold far more edges than the
+     * documented wall maximum, and showing all of them would defeat the 2000-edge
+     * promise. Truncation is reported, never silent.
+     */
+    private snapshotLinks;
+    /**
+     * Refuse to rewrite a links file this build does not fully understand.
+     *
+     * Reads are fail-soft, writes are not: rewriting a newer schema, a file whose
+     * JSON is broken or one too large to read would silently destroy relations the
+     * user can still see. The error tells them what to fix; the file itself is left
+     * exactly as it is.
+     */
+    private assertLinksWritable;
     /**
      * Report a file problem once per distinct key.
      *
@@ -245,6 +307,23 @@ export declare class StickyWallStore {
      */
     read(id: string): Promise<Note | null>;
     /**
+     * The association graph, optionally restricted to one note's edges.
+     *
+     * One graph for the whole wall or the incident edges of one note; the same
+     * pruning and cap as `snapshot()` apply, so the agent tool can never see more
+     * edges than the Client would render. Malformed content is logged by the
+     * loader and the usable part is returned; a read never throws for bad links.
+     */
+    linksOf(id?: string): Promise<Link[]>;
+    /**
+     * The notes on the other end of one note's associations.
+     *
+     * Sorted by id so two reads of an unchanged graph produce the same list; the
+     * neighbour's own file is the source of its title, so an agent sees the note as
+     * it is on disk right now rather than a cached summary.
+     */
+    neighboursOf(id: string): Promise<Note[]>;
+    /**
      * Read the wall and the two numbers the Client needs in one pass.
      *
      * One directory scan, one parse of each note, one fingerprint: the transport's
@@ -281,6 +360,40 @@ export declare class StickyWallStore {
     /** Apply one patch; `updatedAt` moves only when a field actually changed. */
     update(id: string, patch: NotePatch): Promise<Note>;
     private updateNow;
+    /**
+     * Create one undirected association, or update the label of an existing one.
+     *
+     * Links are wall-level data, so this never writes a `.md` file and never bumps
+     * a note's `updatedAt`: relating two notes is not editing either note. The pair
+     * is idempotent — asking twice returns the existing edge — and a label change
+     * is the only thing that produces a second write.
+     *
+     * Endpoints must be note files that exist (archived notes included): a relation
+     * to an id the wall cannot show would be invisible dead weight. A broken or
+     * newer links file is refused rather than overwritten (see
+     * {@link assertLinksWritable}).
+     */
+    link(from: string, to: string, label?: string): Promise<Link>;
+    private linkNow;
+    /**
+     * Remove one undirected association; `false` when it was not there.
+     *
+     * Idempotent by design: a UI that loses a race with another window should be
+     * able to retry "disconnect these two" without a spurious error. A broken or
+     * newer links file is still refused, because the write would otherwise drop
+     * data the read could not see.
+     */
+    unlink(from: string, to: string): Promise<boolean>;
+    private unlinkNow;
+    /**
+     * Drop every association touching a note that was just deleted.
+     *
+     * Called AFTER the note files are gone and never allowed to fail the delete: a
+     * user who removed a note must not be told the removal failed because the
+     * association file was read-only. A leftover edge is harmless — every read
+     * prunes against the directory — and the next association write drops it.
+     */
+    private pruneLinksAfterRemoval;
     /**
      * Flip the archived flag on a batch; returns the notes that actually moved.
      *
