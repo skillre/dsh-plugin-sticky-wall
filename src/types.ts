@@ -69,6 +69,21 @@ export const LIMITS = Object.freeze({
   fileBytes: 4 * 1024 * 1024,
   /** Newest notes the agent `list` action returns. */
   listLimit: 50,
+  /**
+   * Association edges a wall may hold.
+   *
+   * Links are wall-level data (`links.json`), not note fields: one undirected
+   * edge per pair of notes. The cap is a rendering and file-size guard, not a
+   * product statement — 2000 edges is far more than a scatter of 400 cards can
+   * usefully show at once, and keeps the SVG layer and the file small.
+   */
+  links: 2_000,
+  /** Association edges one note may participate in (its degree, both ways). */
+  linksPerNote: 64,
+  /** One association's optional label, in characters. */
+  linkLabel: 80,
+  /** The `links.json` file's size on disk; larger files are refused unread. */
+  linksFileBytes: 1024 * 1024,
 })
 
 /** Pastel note colors the wall offers; the Client renders them as literal hex. */
@@ -243,6 +258,30 @@ export interface Note {
    * data, so they are carried through every read/write cycle untouched.
    */
   extra?: Readonly<Record<string, string>> | undefined
+}
+
+/**
+ * One association between two notes.
+ *
+ * v1 is UNDIRECTED: the pair is the edge, and `from`/`to` only preserve the
+ * direction it was authored with so a later arrow mode can read them without a
+ * format migration. The pair is still unique whichever way round it is written;
+ * `edgeKey()` in `src/links.ts` is how the two orders collapse to one identity.
+ *
+ * A link is wall-level data, NOT a note attribute: it lives in `links.json`
+ * beside the notes, so it is symmetric (both endpoints see it), carries its own
+ * lifecycle, and never rewrites a `.md` file. See `docs/DESIGN-links.md`.
+ */
+export interface Link {
+  /** First endpoint: the note the association was authored from. */
+  from: string
+  /** Second endpoint. */
+  to: string
+  /**
+   * Optional free-text label, shown on the canvas when the edge is in focus.
+   * v1 has no editor for it; the agent tool and hand-edited JSON may set it.
+   */
+  label?: string
 }
 
 /**
