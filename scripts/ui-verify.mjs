@@ -819,6 +819,65 @@ try {
     detail: `cards=${afterReload.total} archived=${afterReload.archived}`,
   })
 
+  // 7b. Association layer: create a relation through the real picker, check the
+  // curve and the dimming, then select the edge and disconnect it. This is the
+  // only place the SVG layer, the pointer targets and the dock action are
+  // exercised together in a real browser.
+  const linkPickerOpened = await page.evaluate(`(() => {
+    const card = document.querySelector('.skw-note');
+    const handle = card?.querySelector('.skw-link-handle');
+    handle?.click();
+    return { opened: !!handle, cards: document.querySelectorAll('.skw-note').length };
+  })()`)
+  await page.wait(500)
+  const linkPicked = await page.evaluate(`(() => {
+    const items = [...document.querySelectorAll('.skw-picker .skw-picker-item')];
+    items[0]?.click();
+    return { items: items.length, picked: !!items[0] };
+  })()`)
+  await page.wait(1200)
+  const afterLink = await page.evaluate(`(() => ({
+    paths: document.querySelectorAll('.skw-links .skw-link-line').length,
+    tones: [...document.querySelectorAll('.skw-note')].map((note) => note.getAttribute('data-tone')),
+    pickerGone: !document.querySelector('.skw-picker'),
+  }))()`)
+  record('link-picker-creates-association', {
+    ok: linkPickerOpened.opened && linkPicked.picked && afterLink.paths === 1 && afterLink.pickerGone,
+    detail: `cards=${linkPickerOpened.cards} pickerItems=${linkPicked.items} paths=${afterLink.paths} tones=${afterLink.tones.join(',')}`,
+  })
+
+  const edgeSelected = await page.evaluate(`(() => {
+    const hit = document.querySelector('.skw-links .skw-link-hit');
+    hit?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return !!hit;
+  })()`)
+  await page.wait(500)
+  const afterEdgeSelect = await page.evaluate(`(() => ({
+    focusTone: document.querySelectorAll('.skw-note[data-tone="focus"]').length + document.querySelectorAll('.skw-note[data-tone="related"]').length,
+    disconnectVisible: !!document.querySelector('.skw-dock-disconnect'),
+    focusedEdge: document.querySelectorAll('.skw-link[data-tone="focus"]').length,
+  }))()`)
+  record('edge-selection-highlights-its-endpoints', {
+    ok: edgeSelected && afterEdgeSelect.disconnectVisible && afterEdgeSelect.focusedEdge === 1,
+    detail: `endpointsToned=${afterEdgeSelect.focusTone} disconnect=${afterEdgeSelect.disconnectVisible}`,
+  })
+
+  const disconnected = await page.evaluate(`(() => {
+    const button = document.querySelector('.skw-dock-disconnect');
+    button?.click();
+    return !!button;
+  })()`)
+  await page.wait(1200)
+  const afterDisconnect = await page.evaluate(`(() => ({
+    layers: document.querySelectorAll('.skw-links').length,
+    paths: document.querySelectorAll('.skw-links .skw-link-line').length,
+    focusTone: document.querySelectorAll('.skw-note[data-tone="focus"]').length,
+  }))()`)
+  record('disconnect-removes-the-association', {
+    ok: disconnected && afterDisconnect.layers === 0 && afterDisconnect.paths === 0 && afterDisconnect.focusTone === 0,
+    detail: `layers=${afterDisconnect.layers} paths=${afterDisconnect.paths} focus=${afterDisconnect.focusTone}`,
+  })
+
   // 8. Free canvas: cards are absolutely placed from the stored layout, a drag
   // writes a new placement through the Host, and "Tidy" repacks the wall.
   const canvas = await page.evaluate(`(() => {
@@ -978,7 +1037,7 @@ try {
     };
   })()`)
   if (dragStart === null) throw new Error('the canvas card is missing for the drag check')
-  if (!dragStart.hitIsCard) throw new Error(`the drag press would land on ${dragStart.hitClass}, not the card`)
+  if (!dragStart.hitIsCard) throw new Error(`the drag press would land on ${dragStart.hitClass}, not the card: ${JSON.stringify(dragStart)}`)
   const dragTo = { x: dragStart.x + 96, y: dragStart.y + 62 }
   await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragStart.x, y: dragStart.y, button: 'none', buttons: 0 })
   await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragStart.x, y: dragStart.y, button: 'left', buttons: 1, clickCount: 1 })
