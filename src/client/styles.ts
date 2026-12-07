@@ -732,6 +732,66 @@ body[data-ds-dark-theme] .skw-note[data-color="orange"] {
 .skw-hint { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 .skw-error { margin: 0; padding: 6px 16px; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 
+/* Association creation and selection actions.
+   The handle is inside the card because the canvas card clips overflow; it is
+   revealed on hover/focus for pointers and kept visible where hover does not
+   exist. The dashed path is written imperatively by the pointer loop. */
+.skw-link-handle {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid transparent; border-radius: 50%;
+  background: color-mix(in srgb, var(--skw-note-bg) 82%, transparent);
+  color: var(--skw-note-ink); opacity: 0; cursor: grab; z-index: 2;
+  transition: opacity .15s ease, background .15s ease;
+  touch-action: none;
+}
+.skw-note:hover .skw-link-handle,
+.skw-note:focus-within .skw-link-handle { opacity: .9; }
+.skw-link-handle:hover { background: var(--skw-note-bg); }
+.skw-link-handle:focus-visible { opacity: 1; outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+@media (hover: none) { .skw-link-handle { opacity: .75; } }
+.skw-canvas[data-linking="true"] { cursor: crosshair; }
+.skw-canvas[data-linking="true"] .skw-note { cursor: crosshair; }
+.skw-canvas .skw-note[data-link-target="true"] {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.skw-link-pending {
+  position: absolute; pointer-events: none; overflow: visible;
+  display: none;
+}
+.skw-link-pending .skw-link-line {
+  stroke: var(--dsw-alias-brand-primary); opacity: .8;
+  stroke-linecap: round; pointer-events: none;
+}
+/* The contextual "Disconnect" pill in the dock appears only while an edge is
+   selected, so it never competes with the everyday controls. */
+.skw-dock-disconnect {
+  height: 28px; padding: 0 10px; flex: none;
+  border: 1px solid transparent; border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+  color: var(--dsw-alias-state-error-primary); cursor: pointer;
+  font-size: 12px; font-weight: 550; white-space: nowrap;
+}
+.skw-dock-disconnect:hover { background: var(--dsw-alias-state-error-secondary); color: var(--dsw-alias-label-primary-foreground); }
+.skw-dock-disconnect:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+/* The link picker: a compact searchable list inside the shared sheet shell. */
+.skw-picker { width: min(460px, 100%); max-height: min(560px, calc(100vh - 64px)); }
+.skw-picker .skw-sheet-body { overflow: hidden; }
+.skw-picker-list { display: flex; flex-direction: column; gap: 2px; overflow: auto; max-height: 340px; padding: 2px; }
+.skw-picker-item {
+  width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
+  padding: 8px 10px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer;
+}
+.skw-picker-item:hover { background: var(--dsw-alias-bg-layer-2); }
+.skw-picker-item:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.skw-picker-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.skw-picker-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.skw-picker-title { font-size: 13px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skw-picker-tags { font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-tertiary); }
+.skw-picker-empty { margin: 14px 0; text-align: center; color: var(--dsw-alias-label-tertiary); }
+
 /* Sidebar glyph */
 .skw-glyph { display: block; }
 `

@@ -41,8 +41,9 @@ import type { ClientApi } from './api.js'
 import { ActionError } from './api.js'
 import type { ClientLocaleLike } from './contracts.js'
 import { clampLayout, estimateHeight, footprintOf, layoutOf, pushOutOfReserve, rotatedExtent } from '../layout.js'
-import { cardBoxOf, type EdgeBox } from './edges.js'
+import { boundaryPoint, cardBoxOf, curvatureOf, linkBounds, linkGeometry, type EdgeBox, type Point } from './edges.js'
 import { LinkLayer } from './link-layer.jsx'
+import { LinkPicker } from './link-picker.jsx'
 import { Markdown, plainTextSummary } from './markdown.jsx'
 import { MarkdownEditor, EDITOR_CSS } from './editor.jsx'
 import { useSheetSize } from './use-sheet-size.js'
@@ -115,6 +116,8 @@ const ZOOM_MIN = 0.35
 const ZOOM_MAX = 2
 /** Pointer travel, in px, before a press becomes a drag instead of a click. */
 const DRAG_THRESHOLD = 3
+/** A relation drag starts after this much travel, so a handle click stays a click. */
+const LINK_DRAG_THRESHOLD = 8
 /** Width cycle order for the resize action. */
 const WIDTH_CYCLE: NoteWidth[] = ['sm', 'md', 'lg']
 /** World dot grid pitch, in pixels at zoom 1. */
@@ -584,6 +587,10 @@ interface CardActions {
   drag(note: Note, event: React.PointerEvent<HTMLElement>): void
   /** Select the card (canvas only); a drag that moved suppresses this click. */
   select(note: Note): void
+  /** Begin dragging a relation out of the card's edge handle. */
+  linkDrag(note: Note, event: React.PointerEvent<HTMLElement>): void
+  /** Open the note picker for a relation (handle click / keyboard fallback). */
+  openLinkPicker(note: Note): void
 }
 
 /**
@@ -680,6 +687,36 @@ const NoteCard = memo(function NoteCard({
         overlay covered the text outright. Each row is always rendered, so
         nothing reflows on hover.
       */}
+      {/*
+        The relation handle lives INSIDE the card because the canvas card clips
+        its overflow (`overflow: hidden` keeps the body from spilling over the
+        estimated height); a dot hanging outside would simply be cut off. It is
+        invisible until hover/focus on pointer devices and always visible on
+        touch, where there is no hover to reveal it.
+      */}
+      {surface === 'canvas' && (
+        <button
+          className="skw-link-handle"
+          type="button"
+          title={t('linkTo')}
+          aria-label={t('linkTo')}
+          onPointerDown={(event) => {
+            event.stopPropagation()
+            actions.linkDrag(note, event)
+          }}
+          onClick={(event) => {
+            event.stopPropagation()
+            actions.openLinkPicker(note)
+          }}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="7" cy="12" r="3.2" stroke="currentColor" strokeWidth="1.7" />
+            <circle cx="17" cy="12" r="3.2" stroke="currentColor" strokeWidth="1.7" />
+            <path d="M10.2 12h3.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
       <div className="skw-note-bar">
         <span className="skw-note-dot" aria-hidden="true" />
         <span className="skw-spacer" />
@@ -766,6 +803,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   const [links, setLinks] = useState<Link[]>([])
   /** What is selected on the canvas; see {@link Selection}. */
   const [selection, setSelection] = useState<Selection>(null)
+  /** The note whose "Link to…" picker is open, if any. */
+  const [linkPicker, setLinkPicker] = useState<Note | null>(null)
   /**
    * The wall's real composition, as counted by the Host.
    *
@@ -924,6 +963,28 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    */
   const ignoreCardClick = useRef(false)
   const ignoreCanvasClick = useRef(false)
+  /** A handle drag is not a handle click; the trailing click must not open the picker. */
+  const ignoreHandleClick = useRef(false)
+  /** The live association drag (handle or Shift+drag). */
+  const linkDrag = useRef<{
+    pointerId: number
+    fromId: string
+    fromBox: EdgeBox
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    moved: boolean
+    targetId: string | null
+    /** Pending paint coalesced into one animation frame. */
+    frame: number
+    node: HTMLElement | null
+  } | null>(null)
+  /** The always-mounted dashed preview line; written imperatively, never state. */
+  const pendingSvgRef = useRef<SVGSVGElement | null>(null)
+  const pendingPathRef = useRef<SVGPathElement | null>(null)
+  /** Latest card geometry, for target snapping inside the pointer loop. */
+  const cardBoxesRef = useRef<ReadonlyMap<string, EdgeBox>>(new Map())
 
   /**
    * The latest mutation runner for the pointer loop.
@@ -1262,6 +1323,38 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     })
   }
 
+  /**
+   * Create one relation from an explicit target (the picker).
+   *
+   * The optimistic edge makes the curve appear before the Host round trip; the
+   * reload that `mutate` always runs reconciles the real graph, including the
+   * idempotent case where the edge already existed.
+   */
+  function createLink(from: Note, to: Note): void {
+    setLinkPicker(null)
+    // Selecting the source afterwards shows the new relationship immediately:
+    // its neighbour lights up and everything else recedes.
+    setSelection({ kind: 'note', id: from.id })
+    const key = edgeKey(from.id, to.id)
+    setLinks((previous) => previous.some((link) => edgeKey(link.from, link.to) === key)
+      ? previous
+      : [...previous, { from: from.id, to: to.id }])
+    void mutate(async () => { await api.link(from.id, to.id, undefined, life.current.signal) })
+  }
+
+  /**
+   * Remove one relation and clear the selection immediately.
+   *
+   * The optimistic removal is what makes "Disconnect" feel instant; the reload
+   * that follows restores the edge if the Host refused the write.
+   */
+  function disconnectLink(link: Link): void {
+    const key = edgeKey(link.from, link.to)
+    setLinks((previous) => previous.filter((candidate) => edgeKey(candidate.from, candidate.to) !== key))
+    setSelection(null)
+    void mutate(async () => { await api.unlink(link.from, link.to, life.current.signal) })
+  }
+
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
     return notes.filter((note) => {
@@ -1312,6 +1405,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     }
     return boxes
   }, [visible, stableIndex])
+  // Mirrored for the pointer loop, which must not depend on render closures.
+  cardBoxesRef.current = cardBoxes
 
   /**
    * The selected note, clamped to what is visible.
@@ -1408,6 +1503,26 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+
+  // Delete/Backspace removes the selected edge. Inputs and the open sheet keep
+  // their own editing keys; only a canvas-level selection responds.
+  useEffect(() => {
+    if (selectedLink === null) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Delete' && event.key !== 'Backspace') return
+      if (event.target instanceof HTMLElement) {
+        if (event.target.closest('input, textarea, [contenteditable="true"], .skw-scrim') !== null) return
+      }
+      event.preventDefault()
+      const target = selectedLink
+      const key = edgeKey(target.from, target.to)
+      setLinks((previous) => previous.filter((link) => edgeKey(link.from, link.to) !== key))
+      setSelection(null)
+      live.current.mutate(async () => { await api.unlink(target.from, target.to, life.current.signal) })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedLink, api])
 
   /**
    * The greeting above the capture field.
@@ -2028,9 +2143,60 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     applyCamera()
   }, [applyCamera, fitWall, view, viewportTick])
 
+  /**
+   * Begin dragging a relation out of a card.
+   *
+   * The pointer loop itself lives in the one window listener below; this only
+   * captures the source geometry and marks the canvas as "linking" (crosshair).
+   * Nothing here calls setState: the rubber band is an imperatively written SVG
+   * path, because re-rendering the wall on every pointermove is exactly what the
+   * canvas is built to avoid.
+   */
+  function startLinkDrag(note: Note, event: React.PointerEvent<HTMLElement>): void {
+    if (event.button !== 0 || event.isPrimary === false || linkDrag.current !== null) return
+    const box = cardBoxes.get(note.id)
+    if (box === undefined) return
+    // Do NOT preventDefault on pointerdown: it suppresses the compatibility
+    // click, and the handle's click is how the picker opens. The card and the
+    // canvas already set user-select: none / touch-action: none, so there is no
+    // selection to suppress here.
+    const node = event.currentTarget as HTMLElement
+    linkDrag.current = {
+      pointerId: event.pointerId,
+      fromId: note.id,
+      fromBox: box,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      moved: false,
+      targetId: null,
+      frame: 0,
+      node,
+    }
+    viewportRefCurrent.current?.setAttribute('data-linking', 'true')
+    try {
+      node.setPointerCapture?.(event.pointerId)
+    } catch {
+      // The window-level listeners still receive the gesture.
+    }
+  }
+
+  /** Open the picker fallback, unless this click is the tail of a drag. */
+  function openLinkPicker(note: Note): void {
+    if (ignoreHandleClick.current) return
+    setLinkPicker(note)
+  }
+
   /** Begin a drag; the move itself is applied on pointerup through the Host. */
   function startDrag(note: Note, event: React.PointerEvent<HTMLElement>): void {
     if (event.button !== 0 || event.isPrimary === false) return
+    // Shift turns the card itself into the relation handle: the shortcut for
+    // people who do not want to find the small dot.
+    if (event.shiftKey) {
+      startLinkDrag(note, event)
+      return
+    }
     const layout = layoutOf(note, indexOf(note))
     const node = event.currentTarget as HTMLElement
     // Mark the card as dragging directly on the node: going through React state
@@ -2113,6 +2279,124 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    *   while the pointer is down.
    */
   useEffect(() => {
+    /** The world point under a client-space pointer, through the live camera. */
+    const worldPointFromClient = (clientX: number, clientY: number): Point => {
+      const viewport = viewportRefCurrent.current
+      if (viewport === null) return { x: 0, y: 0 }
+      const rect = viewport.getBoundingClientRect()
+      return {
+        x: (clientX - rect.left - camera.current.panX) / camera.current.zoom,
+        y: (clientY - rect.top - camera.current.panY) / camera.current.zoom,
+      }
+    }
+
+    /** Drop the target card's highlight, wherever it currently is. */
+    const clearLinkTarget = (): void => {
+      document.querySelector('.skw-note[data-link-target="true"]')?.removeAttribute('data-link-target')
+    }
+
+    /** Hide the dashed rubber band; the next gesture will size it again. */
+    const hidePendingLink = (): void => {
+      const svg = pendingSvgRef.current
+      if (svg !== null) svg.style.display = 'none'
+    }
+
+    /** Compact SVG number; the preview does not need sub-pixel precision. */
+    const num = (value: number): string => (Math.round(value * 100) / 100).toString()
+
+    /**
+     * Paint the in-flight relation.
+     *
+     * Runs at most once per animation frame and writes only the pending path and
+     * one card's `data-link-target` attribute — no React state. If the pointer is
+     * over another card, the preview snaps to that card's border and uses the
+     * same curve the final edge will get; otherwise it follows the cursor with a
+     * gentler bend.
+     */
+    const paintLinkDrag = (current: NonNullable<typeof linkDrag.current>): void => {
+      current.frame = 0
+      if (!current.moved) return
+      const world = worldPointFromClient(current.lastX, current.lastY)
+      const element = typeof document.elementFromPoint === 'function'
+        ? document.elementFromPoint(current.lastX, current.lastY)
+        : null
+      const card = element instanceof Element ? element.closest('.skw-note') as HTMLElement | null : null
+      const candidate = card?.getAttribute('data-note-id') ?? null
+      const targetId = candidate !== null && candidate !== current.fromId && cardBoxesRef.current.has(candidate)
+        ? candidate
+        : null
+      if (targetId !== current.targetId) {
+        clearLinkTarget()
+        current.targetId = targetId
+        if (targetId !== null) {
+          document.querySelector(`.skw-note[data-note-id="${targetId}"]`)?.setAttribute('data-link-target', 'true')
+        }
+      }
+
+      const svg = pendingSvgRef.current
+      const path = pendingPathRef.current
+      if (svg === null || path === null) return
+      const targetBox = targetId === null ? null : cardBoxesRef.current.get(targetId)
+      let geometry
+      if (targetBox === undefined || targetBox === null) {
+        const start = boundaryPoint(current.fromBox, world.x, world.y, 6)
+        const dx = world.x - start.x
+        const dy = world.y - start.y
+        const distance = Math.hypot(dx, dy) || 1
+        const bend = curvatureOf(`pending:${current.fromId}`, distance)
+        const control = {
+          x: (start.x + world.x) / 2 - (dy / distance) * bend,
+          y: (start.y + world.y) / 2 + (dx / distance) * bend,
+        }
+        const mid = {
+          x: 0.25 * start.x + 0.5 * control.x + 0.25 * world.x,
+          y: 0.25 * start.y + 0.5 * control.y + 0.25 * world.y,
+        }
+        geometry = {
+          key: `pending:${current.fromId}`,
+          start,
+          end: world,
+          control,
+          mid,
+          d: `M ${num(start.x)} ${num(start.y)} Q ${num(control.x)} ${num(control.y)} ${num(world.x)} ${num(world.y)}`,
+        }
+      } else {
+        geometry = linkGeometry(current.fromBox, targetBox, edgeKey(current.fromId, targetId!))
+      }
+      const bounds = linkBounds([geometry], 16)
+      if (bounds === null) return
+      // The pending path is written by hand, so its screen-constant width and
+      // dash pattern have to be applied here rather than by React props.
+      const zoomNow = Math.max(0.1, camera.current.zoom)
+      path.setAttribute('stroke-width', (1.6 / zoomNow).toString())
+      path.setAttribute('stroke-dasharray', `${(4 / zoomNow).toString()} ${(3 / zoomNow).toString()}`)
+      path.setAttribute('d', geometry.d)
+      svg.setAttribute('viewBox', `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`)
+      svg.style.left = `${bounds.x}px`
+      svg.style.top = `${bounds.y}px`
+      svg.style.width = `${bounds.width}px`
+      svg.style.height = `${bounds.height}px`
+      svg.style.display = 'block'
+    }
+
+    /** End or cancel a relation drag without creating anything. */
+    const endLinkDrag = (current: NonNullable<typeof linkDrag.current>): void => {
+      if (current.frame !== 0) {
+        cancelAnimationFrame(current.frame)
+        current.frame = 0
+      }
+      clearLinkTarget()
+      hidePendingLink()
+      viewportRefCurrent.current?.removeAttribute('data-linking')
+      if (current.node !== null) {
+        try {
+          current.node.releasePointerCapture?.(current.pointerId)
+        } catch {
+          // The pointer may already be gone.
+        }
+      }
+    }
+
     const paintDrag = (current: NonNullable<typeof drag.current>): void => {
       current.frame = 0
       const node = current.node
@@ -2133,6 +2417,17 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     }
 
     const move = (event: PointerEvent): void => {
+      const linking = linkDrag.current
+      if (linking !== null && event.pointerId === linking.pointerId) {
+        linking.lastX = event.clientX
+        linking.lastY = event.clientY
+        if (!linking.moved) {
+          if (Math.hypot(event.clientX - linking.startX, event.clientY - linking.startY) < LINK_DRAG_THRESHOLD) return
+          linking.moved = true
+        }
+        if (linking.frame === 0) linking.frame = requestAnimationFrame(() => paintLinkDrag(linking))
+        return
+      }
       const current = drag.current
       if (current !== null && event.pointerId === current.pointerId) {
         current.lastX = event.clientX
@@ -2154,6 +2449,47 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     }
 
     const finish = (event: PointerEvent): void => {
+      const linking = linkDrag.current
+      if (linking !== null && event.pointerId === linking.pointerId) {
+        linkDrag.current = null
+        linking.lastX = event.clientX
+        linking.lastY = event.clientY
+        // Cancel any queued frame first: if it ran after `hidePendingLink` it
+        // would paint the rubber band back onto a finished gesture.
+        if (linking.frame !== 0) {
+          cancelAnimationFrame(linking.frame)
+          linking.frame = 0
+        }
+        // Paint once more at the final pointer position so the drop target is
+        // decided by where the pointer ACTUALLY ended, not the last rAF frame.
+        paintLinkDrag(linking)
+        const targetId = linking.targetId
+        const moved = linking.moved
+        const cancelled = event.type === 'pointercancel'
+        endLinkDrag(linking)
+        if (!moved || cancelled) return
+        // The trailing click belongs to this drag, not to the handle's picker
+        // and not to the card underneath (Shift+drag starts there).
+        ignoreHandleClick.current = true
+        ignoreCardClick.current = true
+        ignoreCanvasClick.current = true
+        setTimeout(() => {
+          ignoreHandleClick.current = false
+          ignoreCardClick.current = false
+          ignoreCanvasClick.current = false
+        }, 0)
+        // A drag that ended over empty paper is a cancel, not a click.
+        if (targetId === null) return
+        const from = linking.fromId
+        const key = edgeKey(from, targetId)
+        // Optimistic edge: the reload below reconciles, but the curve appears
+        // the moment the pointer is released instead of one round trip later.
+        setLinks((previous) => previous.some((link) => edgeKey(link.from, link.to) === key)
+          ? previous
+          : [...previous, { from, to: targetId }])
+        live.current.mutate(async () => { await api.link(from, targetId, undefined, life.current.signal) })
+        return
+      }
       const panning = pan.current
       if (panning !== null && event.pointerId === panning.pointerId) {
         pan.current = null
@@ -2237,12 +2573,23 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       live.current.mutate(async () => { await api.move(current.id, layout, life.current.signal) })
     }
 
+    // Escape abandons a relation drag, matching the rest of the canvas.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      const linking = linkDrag.current
+      if (linking === null) return
+      linkDrag.current = null
+      endLinkDrag(linking)
+    }
+    window.addEventListener('keydown', onKeyDown)
+
     // `pointerup` and `pointercancel` share the same teardown; a cancel is not a
     // move, so `moved` decides whether a write happens.
     window.addEventListener('pointermove', move, { passive: true })
     window.addEventListener('pointerup', finish)
     window.addEventListener('pointercancel', finish)
     return () => {
+      window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
@@ -2251,6 +2598,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       const pendingPan = pan.current
       if (pendingPan !== null && pendingPan.frame !== 0) cancelAnimationFrame(pendingPan.frame)
       pan.current?.node?.removeAttribute('data-panning')
+      const pendingLink = linkDrag.current
+      if (pendingLink !== null) endLinkDrag(pendingLink)
     }
   }, [api, applyCamera])
 
@@ -2273,6 +2622,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       if (ignoreCardClick.current) return
       setSelection({ kind: 'note', id: note.id })
     },
+    linkDrag: startLinkDrag,
+    openLinkPicker,
   }
   const actions = useMemo<CardActions>(() => ({
     edit: (note) => latestActions.current?.edit(note),
@@ -2281,6 +2632,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     resize: (note, width) => latestActions.current?.resize(note, width),
     drag: (note, event) => latestActions.current?.drag(note, event),
     select: (note) => latestActions.current?.select(note),
+    linkDrag: (note, event) => latestActions.current?.linkDrag(note, event),
+    openLinkPicker: (note) => latestActions.current?.openLinkPicker(note),
   }), [])
 
   return (
@@ -2326,6 +2679,14 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
             }}
           >
             <div ref={worldRef} className="skw-world">
+              {/*
+                The rubber band for an in-flight relation. Always mounted, shown
+                and sized imperatively by the pointer loop: putting its path in
+                React state would re-render the wall on every pointermove.
+              */}
+              <svg ref={pendingSvgRef} className="skw-link-pending" aria-hidden="true">
+                <path ref={pendingPathRef} className="skw-link-line" />
+              </svg>
               <LinkLayer
                 links={visibleLinks}
                 boxes={cardBoxes}
@@ -2499,6 +2860,20 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
           </>
         )}
 
+        {selectedLink !== null && (
+          <>
+            <span className="skw-dock-divider" aria-hidden="true" />
+            <button
+              className="skw-dock-disconnect"
+              type="button"
+              title={t('disconnect')}
+              onClick={() => disconnectLink(selectedLink)}
+            >
+              {t('disconnect')}
+            </button>
+          </>
+        )}
+
         <span className="skw-dock-divider" aria-hidden="true" />
 
         {/* Overflow: modes, not frequent clicks. */}
@@ -2550,6 +2925,16 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
           onChange={(patch) => setDraft((current) => (current === null ? current : { ...current, ...patch }))}
           onSave={() => void saveDraft()}
           onCancel={() => { if (!busy) { setDraft(null); setDraftError('') } }} />
+      )}
+
+      {linkPicker !== null && (
+        <LinkPicker
+          source={linkPicker}
+          notes={visible.filter((note) => note.id !== linkPicker.id)}
+          t={t}
+          onPick={(target) => createLink(linkPicker, target)}
+          onClose={() => setLinkPicker(null)}
+        />
       )}
 
       {confirming !== null && (

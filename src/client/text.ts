@@ -83,6 +83,13 @@ export const zh: Record<string, string> = {
   // The reader can be turned back into the writer by double-clicking its body;
   // a title attribute is the only discoverable hint that costs no layout.
   'editorPreviewHint': '双击正文进入编辑',
+  // Associations: the canvas edge handle, its picker, and the disconnect action.
+  'linkTo': '关联到…',
+  'linkPickerTitle': '关联便签',
+  'linkPickerSearch': '搜索便签…',
+  'linkPickerEmpty': '没有可关联的便签',
+  'linkPickerHint': '选择要关联的便签',
+  'disconnect': '断开关联',
   'editorSaved': '已保存',
   'editorSaving': '保存中…',
   'editorUnsaved': '未保存',
@@ -196,6 +203,12 @@ export const en: Record<string, string> = {
   'editorTitle': 'Edit body',
   'editorPreview': 'Preview',
   'editorPreviewHint': 'Double-click the body to edit',
+  'linkTo': 'Link to…',
+  'linkPickerTitle': 'Link a note',
+  'linkPickerSearch': 'Search notes…',
+  'linkPickerEmpty': 'No notes to link',
+  'linkPickerHint': 'Pick the note to link',
+  'disconnect': 'Disconnect',
   'editorSaved': 'Saved',
   'editorSaving': 'Saving…',
   'editorUnsaved': 'Unsaved',

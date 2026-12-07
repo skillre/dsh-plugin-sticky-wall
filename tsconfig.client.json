@@ -24,7 +24,8 @@
     "tests/view.spec.tsx",
     "tests/markdown.spec.tsx",
     "tests/editor.spec.tsx",
-    "tests/link-layer.spec.tsx"
+    "tests/link-layer.spec.tsx",
+    "tests/link-picker.spec.tsx"
   ],
   "exclude": []
 }

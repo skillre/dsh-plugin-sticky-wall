@@ -7,7 +7,7 @@ import type { ClientLocaleLike } from '../src/client/contracts.js'
 import { en, textOf } from '../src/client/text.js'
 import type { Translate } from '../src/client/text.js'
 import { ConfirmDialog, WallPage } from '../src/client/view.jsx'
-import { CENTRE_RESERVE, WIDTH_PX, edgeKey, type Note, type WallSnapshot } from '../src/types.js'
+import { CENTRE_RESERVE, WIDTH_PX, edgeKey, type Link, type Note, type WallSnapshot } from '../src/types.js'
 import { WALL_CSS } from '../src/client/styles.js'
 import {
   SHEET_DEFAULT,
@@ -1445,7 +1445,9 @@ describe('draft safety', () => {
     // Two updates issued in the same tick: both must reach the Host.
     const card = document.querySelector('.skw-note') as HTMLElement
     expect(card).not.toBeNull()
-    const pinButton = card.querySelector('[aria-label]') as HTMLElement | null
+    // Aim at the pin button by name: the card now also carries the relation
+    // handle, which is the first [aria-label] element in DOM order.
+    const pinButton = card.querySelector(`button[aria-label="${copy('pin')}"]`) as HTMLElement | null
     expect(pinButton).not.toBeNull()
     fireEvent.click(pinButton!)
     fireEvent.click(pinButton!)
@@ -2094,7 +2096,8 @@ describe('canvas association layer', () => {
     render(<WallPage api={api} locale={locale} t={t} />)
     await waitFor(() => expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(2))
     await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
-    expect(document.querySelectorAll('.skw-link-line')).toHaveLength(1)
+    // The always-mounted pending preview has no `d` yet; count the real curves.
+    expect(document.querySelectorAll('.skw-links .skw-link-line')).toHaveLength(1)
 
     // Searching for something that matches neither note leaves no drawable edge.
     fireEvent.change(document.querySelector('.skw-search') as HTMLInputElement, { target: { value: 'no such note' } })
@@ -2244,5 +2247,164 @@ describe('canvas selection', () => {
     // The browser would now dispatch the click that ended the gesture.
     fireEvent.click(card(first.id))
     await waitFor(() => expect(document.querySelectorAll('.skw-note[data-tone="focus"]')).toHaveLength(0))
+  })
+})
+
+/**
+ * Creating and removing relations: the handle + picker path, the drag path with
+ * its target snapping, and the contextual Disconnect/Delete actions. Drag
+ * geometry itself is unit-tested; these tests prove the wall WIRES it to the
+ * API and reconciles the graph afterwards.
+ */
+describe('creating and removing relations', () => {
+  function threeNotes(): [Note, Note, Note] {
+    return [
+      makeNote({ id: 'note-a', body: 'first', layout: { x: 0, y: 0, rotate: 0, width: 'md' } }),
+      makeNote({ id: 'note-b', body: 'second', layout: { x: 400, y: 0, rotate: 0, width: 'md' } }),
+      makeNote({ id: 'note-c', body: 'third', layout: { x: 0, y: 400, rotate: 0, width: 'md' } }),
+    ]
+  }
+
+  function dynamicApi(notes: Note[], initial: Link[] = []) {
+    let links = [...initial]
+    const api = makeApi({
+      list: async () => ({ ...snapshot(notes), links }),
+      link: async (from, to, label) => {
+        const link: Link = label === undefined ? { from, to } : { from, to, label }
+        if (!links.some((candidate) => edgeKey(candidate.from, candidate.to) === edgeKey(from, to))) links = [...links, link]
+        return link
+      },
+      unlink: async (from, to) => {
+        const key = edgeKey(from, to)
+        const before = links.length
+        links = links.filter((candidate) => edgeKey(candidate.from, candidate.to) !== key)
+        return links.length < before
+      },
+    })
+    return { api, links: () => links }
+  }
+
+  function card(id: string): HTMLElement {
+    return document.querySelector(`.skw-note[data-note-id="${id}"]`) as HTMLElement
+  }
+
+  async function renderWall(notes: Note[]): Promise<ReturnType<typeof dynamicApi>> {
+    const dynamic = dynamicApi(notes)
+    render(<WallPage api={dynamic.api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(notes.length))
+    return dynamic
+  }
+
+  it('creates a relation through the handle picker and selects the source', async () => {
+    const [first, second, third] = threeNotes()
+    const { api } = await renderWall([first, second, third])
+
+    fireEvent.click(card(first.id).querySelector('.skw-link-handle') as HTMLElement)
+    const dialog = await screen.findByRole('dialog', { name: copy('linkPickerTitle') })
+    const item = [...dialog.querySelectorAll('.skw-picker-item')]
+      .find((element) => (element.textContent ?? '').includes('second')) as HTMLElement
+    expect(item).toBeTruthy()
+    fireEvent.click(item)
+
+    await waitFor(() => expect(api.calls).toContain('link'))
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+    expect(document.querySelectorAll('.skw-links .skw-link-line')).toHaveLength(1)
+    // Creating a relation selects the source: the new neighbour lights up.
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('focus'))
+    expect(card(second.id).getAttribute('data-tone')).toBe('related')
+    expect(card(third.id).getAttribute('data-tone')).toBe('dim')
+  })
+
+  it('disconnects a selected edge from the dock and removes its curve', async () => {
+    const [first, second, third] = threeNotes()
+    const dynamic = dynamicApi([first, second, third], [{ from: first.id, to: second.id }])
+    render(<WallPage api={dynamic.api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    const hit = document.querySelector(`g[data-key="${edgeKey(first.id, second.id)}"] .skw-link-hit`) as SVGPathElement
+    fireEvent.click(hit)
+    await waitFor(() => expect(screen.getByRole('button', { name: copy('disconnect') })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: copy('disconnect') }))
+
+    await waitFor(() => expect(dynamic.api.calls).toContain('unlink'))
+    await waitFor(() => expect(document.querySelector('.skw-links')).toBeNull())
+    expect(document.querySelector('.skw-note[data-tone="focus"]')).toBeNull()
+  })
+
+  it('deletes a selected edge with Delete', async () => {
+    const [first, second, third] = threeNotes()
+    const dynamic = dynamicApi([first, second, third], [{ from: first.id, to: second.id }])
+    render(<WallPage api={dynamic.api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    fireEvent.click(document.querySelector(`g[data-key="${edgeKey(first.id, second.id)}"] .skw-link-hit`) as SVGPathElement)
+    await waitFor(() => expect(card(first.id).getAttribute('data-tone')).toBe('related'))
+    fireEvent.keyDown(document.body, { key: 'Delete' })
+
+    await waitFor(() => expect(dynamic.api.calls).toContain('unlink'))
+    await waitFor(() => expect(document.querySelector('.skw-links')).toBeNull())
+  })
+
+
+  it('cancels a relation drag on Escape without writing anything', async () => {
+    const [first, second, third] = threeNotes()
+    const { api } = await renderWall([first, second, third])
+    const target = card(second.id)
+    const original = document.elementFromPoint
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, writable: true, value: () => target })
+    const pointer = (type: string, x: number, y: number): Event => {
+      const event = new Event(type, { bubbles: true })
+      Object.assign(event, { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y })
+      return event
+    }
+    const handle = card(first.id).querySelector('.skw-link-handle') as HTMLElement
+    try {
+      act(() => { handle.dispatchEvent(pointer('pointerdown', 100, 100)) })
+      act(() => { window.dispatchEvent(pointer('pointermove', 500, 200)) })
+      fireEvent.keyDown(window, { key: 'Escape' })
+      act(() => { window.dispatchEvent(pointer('pointerup', 500, 200)) })
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(api.calls).not.toContain('link')
+      expect(document.querySelector('.skw-link-pending')?.getAttribute('style')).toContain('display: none')
+      expect(document.querySelector('.skw-note[data-link-target="true"]')).toBeNull()
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, writable: true, value: original })
+    }
+  })
+  it('creates a relation by dragging the handle onto another card', async () => {
+    const [first, second, third] = threeNotes()
+    const { api } = await renderWall([first, second, third])
+    const target = card(second.id)
+    const original = document.elementFromPoint
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      writable: true,
+      value: () => target,
+    })
+    const pointer = (type: string, x: number, y: number): Event => {
+      const event = new Event(type, { bubbles: true })
+      Object.assign(event, { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y })
+      return event
+    }
+    const handle = card(first.id).querySelector('.skw-link-handle') as HTMLElement
+    try {
+      act(() => { handle.dispatchEvent(pointer('pointerdown', 100, 100)) })
+      await waitFor(() => expect(document.querySelector('.skw-canvas')?.getAttribute('data-linking')).toBe('true'))
+      act(() => { window.dispatchEvent(pointer('pointermove', 500, 200)) })
+      act(() => { window.dispatchEvent(pointer('pointerup', 500, 200)) })
+
+      await waitFor(() => expect(api.calls).toContain('link'))
+      await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+      expect(document.querySelectorAll('.skw-links .skw-link-line')).toHaveLength(1)
+      expect(document.querySelector('.skw-link-pending')?.getAttribute('style')).toContain('display: none')
+      // A drag must never leave the picker open behind it.
+      expect(document.querySelector('.skw-picker')).toBeNull()
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        writable: true,
+        value: original,
+      })
+    }
   })
 })
