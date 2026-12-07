@@ -223,6 +223,26 @@ describe('tidy arrangement', () => {
     }
   })
 
+  it('places a new note near its anchor instead of orbiting the centrepiece', () => {
+    const anchorNote = makeNote({ id: 'anchor', layout: { x: 0, y: 0, rotate: 0, width: 'md' } })
+    const fresh = makeNote({ id: 'fresh', body: 'a new note' })
+    const anchorCentre = {
+      x: anchorNote.layout!.x + WIDTH_PX.md / 2,
+      y: anchorNote.layout!.y + estimateHeight(anchorNote, 'md') / 2,
+    }
+    const near = findFreeLayout(fresh, [anchorNote], { anchor: anchorCentre })
+    const plain = findFreeLayout(fresh, [anchorNote])
+    const distance = (layout: typeof near): number => Math.hypot(layout.x + WIDTH_PX[layout.width] / 2 - anchorCentre.x, layout.y + estimateHeight(fresh, layout.width) / 2 - anchorCentre.y)
+    expect(distance(near)).toBeLessThan(distance(plain))
+    expect(distance(near)).toBeLessThan(600)
+    // The anchor card's own footprint is still respected.
+    const nearBox = footprintOf(fresh, near)
+    const anchorBox = footprintOf(anchorNote, anchorNote.layout!)
+    const overlapX = nearBox.x < anchorBox.x + anchorBox.width && anchorBox.x < nearBox.x + nearBox.width
+    const overlapY = nearBox.y < anchorBox.y + anchorBox.height && anchorBox.y < nearBox.y + nearBox.height
+    expect(overlapX && overlapY).toBe(false)
+  })
+
   it('treats `group: true` without usable edges as the default tidy', () => {
     const notes = Array.from({ length: 9 }, (_, index) => makeNote({ id: `n${index}`, body: `body ${index}` }))
     const plain = arrangeLayouts(notes)

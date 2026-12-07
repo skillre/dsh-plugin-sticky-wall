@@ -203,6 +203,10 @@ export declare function normalizeReserve(raw: CentreReserve): ReserveRect;
  */
 export declare function findFreeLayout(note: Note, existing: readonly Note[], options?: {
     centreReserve?: CentreReserve | undefined;
+    anchor?: {
+        x: number;
+        y: number;
+    } | undefined;
 }): NoteLayout;
 /**
  * The footprint one note occupies on the wall, as an axis-aligned box.

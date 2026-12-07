@@ -1063,7 +1063,7 @@ export function normalizeReserve(raw: CentreReserve): ReserveRect {
 export function findFreeLayout(
   note: Note,
   existing: readonly Note[],
-  options: { centreReserve?: CentreReserve | undefined } = {},
+  options: { centreReserve?: CentreReserve | undefined; anchor?: { x: number; y: number } | undefined } = {},
 ): NoteLayout {
   const width = note.layout?.width ?? previewWidth(note.id)
   const cardWidth = WIDTH_PX[width]
@@ -1098,15 +1098,23 @@ export function findFreeLayout(
   // a far-away hole. The whole spiral is offset by the reserve's centre, because
   // the field it protects is wherever the camera has put it.
   const step = Math.max(64, Math.sqrt(extent.width * extent.height) * 0.92)
-  const startRadius = Math.hypot(reserve.halfWidth, reserve.halfHeight)
+  // An anchor replaces the reserve's centre as the orbit: a note created with a
+  // relation should land next to its new neighbour, not next to the capture
+  // field. The reserve is still cleared on every candidate, so an anchor near
+  // the middle cannot put the card behind the field.
+  const anchor = options.anchor
+  const origin = anchor ?? { x: reserve.x, y: reserve.y }
+  const startRadius = anchor === undefined
+    ? Math.hypot(reserve.halfWidth, reserve.halfHeight)
+    : Math.max(extent.width, extent.height) * 0.6
   const startIndex = (startRadius / step) ** 2
   for (let attempt = 0; attempt < MAX_SPOTS; attempt += 1) {
     const index = startIndex + attempt
     const radius = step * Math.sqrt(index)
     const theta = index * GOLDEN_ANGLE
     const candidate: Box = {
-      x: reserve.x + Math.cos(theta) * radius - extent.width / 2,
-      y: reserve.y + Math.sin(theta) * radius - extent.height / 2,
+      x: origin.x + Math.cos(theta) * radius - extent.width / 2,
+      y: origin.y + Math.sin(theta) * radius - extent.height / 2,
       width: extent.width,
       height: extent.height,
     }
@@ -1123,8 +1131,8 @@ export function findFreeLayout(
   // than a real path: place just outside the reserve on the first ring.
   const fallbackRadius = startRadius + Math.max(extent.width, extent.height)
   return clampLayout({
-    x: reserve.x - cardWidth / 2,
-    y: reserve.y + fallbackRadius - cardHeight / 2,
+    x: origin.x - cardWidth / 2,
+    y: origin.y + fallbackRadius - cardHeight / 2,
     rotate,
     width,
   })

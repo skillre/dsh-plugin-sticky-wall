@@ -38,7 +38,7 @@ export interface ClientApi {
    * edited on disk outside the plugin also changes it.
    */
   revision(signal?: AbortSignal): Promise<number>
-  create(input: NoteInput, signal?: AbortSignal, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note>
+  create(input: NoteInput, signal?: AbortSignal, options?: { centreReserve?: CentreReserve | undefined; links?: string[] | undefined }): Promise<Note>
   update(id: string, patch: NotePatch, signal?: AbortSignal): Promise<Note>
   /** Relate two notes; idempotent and undirected. */
   link(from: string, to: string, label?: string, signal?: AbortSignal): Promise<Link>
@@ -48,7 +48,7 @@ export interface ClientApi {
   remove(ids: string[], signal?: AbortSignal): Promise<string[]>
   clearArchived(signal?: AbortSignal): Promise<string[]>
   move(id: string, layout: NoteLayout, signal?: AbortSignal): Promise<Note>
-  arrange(signal?: AbortSignal, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note[]>
+  arrange(signal?: AbortSignal, options?: { centreReserve?: CentreReserve | undefined; group?: boolean | undefined }): Promise<Note[]>
 }
 
 /** Unwrap one endpoint result, converting a failure into a thrown error. */
@@ -115,9 +115,12 @@ export function createApi(connection: ClientConnectionLike, lifetime: AbortSigna
     },
     async create(input, signal, options) {
       const value = await call<MutationResult>(
-        options?.centreReserve === undefined
-          ? { action: 'create', note: input }
-          : { action: 'create', note: input, centreReserve: options.centreReserve },
+        {
+          action: 'create',
+          note: input,
+          ...(options?.centreReserve === undefined ? {} : { centreReserve: options.centreReserve }),
+          ...(options?.links === undefined ? {} : { links: options.links }),
+        },
         signal,
       )
       const note = value?.changed?.[0]
@@ -164,7 +167,11 @@ export function createApi(connection: ClientConnectionLike, lifetime: AbortSigna
     },
     async arrange(signal, options) {
       const value = await call<MutationResult>(
-        options?.centreReserve === undefined ? { action: 'arrange' } : { action: 'arrange', centreReserve: options.centreReserve },
+        {
+          action: 'arrange',
+          ...(options?.centreReserve === undefined ? {} : { centreReserve: options.centreReserve }),
+          ...(options?.group === undefined ? {} : { group: options.group }),
+        },
         signal,
       )
       return Array.isArray(value?.changed) ? value.changed : []

@@ -126,6 +126,29 @@ describe('client wall api', () => {
     await expect(createApi(connection, lifetime).unlink('a', 'b', lifetime)).rejects.toMatchObject({ code: 'invalid-response' })
   })
 
+  it('sends create-links and grouped-tidy options', async () => {
+    const createdNote = {
+      id: 'n1', title: '', body: 'new', tags: [], color: 'yellow', pinned: false, archived: false,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', layout: null,
+    }
+    const { connection, calls } = makeConnection((payload) => {
+      if (payload.action === 'create') return { ok: true, value: { action: 'create', changed: [createdNote], removed: [] } }
+      return { ok: true, value: { action: 'arrange', changed: [], removed: [] } }
+    })
+    const api = createApi(connection, lifetime)
+    const reserve = { halfWidth: 400, halfHeight: 200 }
+    await api.create({ body: 'new' }, lifetime, { links: ['a', 'b'], centreReserve: reserve })
+    await api.arrange(lifetime, { group: true })
+
+    expect(calls[0]?.payload).toEqual({
+      action: 'create',
+      note: { body: 'new' },
+      centreReserve: reserve,
+      links: ['a', 'b'],
+    })
+    expect(calls[1]?.payload).toEqual({ action: 'arrange', group: true })
+  })
+
   it('surfaces a Host failure as an ActionError with the Host code and details', async () => {
     const { connection } = makeConnection(() => ({
       ok: false,

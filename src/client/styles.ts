@@ -103,6 +103,8 @@ export const WALL_CSS = `
 /* The visible thread is 1.6px; the invisible one is 14px so it can be clicked.
    The root SVG is pointer-events:none and this path re-enables itself. */
 .skw-link-hit { fill: none; stroke: transparent; pointer-events: stroke; cursor: pointer; }
+.skw-link-hit:focus-visible { outline: none; }
+.skw-link-hit:focus-visible ~ .skw-link-line { opacity: 1; stroke: var(--dsw-alias-brand-primary); }
 .skw-link-label {
   fill: var(--dsw-alias-label-secondary);
   paint-order: stroke;
@@ -221,6 +223,7 @@ export const WALL_CSS = `
 .skw-row:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .skw-row[data-archived="true"] { opacity: .6; }
 .skw-row .skw-spacer { flex: 1; }
+.skw-row-link { font-size: 11px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .skw-row-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--skw-note-accent, var(--dsw-alias-brand-primary)); }
 .skw-row-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 52%; }
 .skw-row-tags { font-size: 11px; color: var(--dsw-alias-label-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34%; }
@@ -466,6 +469,7 @@ export const WALL_CSS = `
 /* Tags read as real labels: a tinted pill with the note's accent, not a grey
    block. */
 .skw-tag { padding: 0 7px; height: 19px; line-height: 19px; border-radius: 999px; font-size: 11px; font-weight: 500; letter-spacing: .1px; background: color-mix(in srgb, var(--skw-note-accent) 22%, transparent); color: var(--skw-note-ink); }
+.skw-note-links { font-size: 10.5px; line-height: 14px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .skw-note-foot { display: flex; align-items: center; gap: 5px; font-size: 11px; line-height: 16px; color: var(--skw-note-ink); opacity: .58; margin-top: 2px; }
 .skw-note-foot .skw-spacer { flex: 1; }
 .skw-note-badge { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; height: 17px; border-radius: 999px; background: color-mix(in srgb, var(--skw-note-accent) 26%, transparent); font-weight: 550; opacity: 1; }
@@ -609,6 +613,28 @@ export const WALL_CSS = `
 .skw-sheet-read-title { margin: 0; font-size: 15px; line-height: 1.3; font-weight: 650; letter-spacing: -.1px; overflow-wrap: anywhere; }
 .skw-sheet-read-tags { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 .skw-sheet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* The composer's relation block: a quiet strip of linked-note chips with a
+   direct way to add one. It is available in both reader and writer states, so a
+   note can be related while only reading it. */
+.skw-related { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l2); }
+.skw-related-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
+.skw-related-add { padding: 0; border: 0; background: transparent; color: var(--dsw-alias-brand-primary); font-size: 11.5px; cursor: pointer; }
+.skw-related-add:disabled { opacity: .5; cursor: default; }
+.skw-related-empty { margin: 0; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
+.skw-related-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.skw-related-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 2px 4px 2px 8px; border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1);
+}
+.skw-related-open {
+  max-width: 190px; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
+  font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.skw-related-open:hover { text-decoration: underline; }
+.skw-related-label { font-size: 10.5px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; }
+.skw-related-remove { padding: 0 2px; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); font-size: 14px; line-height: 1; cursor: pointer; }
+.skw-related-remove:hover { color: var(--dsw-alias-state-error-primary); }
 .skw-sheet-row .skw-spacer { flex: 1; }
 .skw-sizes { display: inline-flex; gap: 2px; }
 .skw-size {
@@ -791,6 +817,18 @@ body[data-ds-dark-theme] .skw-note[data-color="orange"] {
 .skw-picker-title { font-size: 13px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skw-picker-tags { font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-tertiary); }
 .skw-picker-empty { margin: 14px 0; text-align: center; color: var(--dsw-alias-label-tertiary); }
+
+/* Reduced motion: the wall uses movement to communicate (arrival, hover lift,
+   dim transitions, the pending rubber band). None of it is required to use the
+   feature, so a user who asked for less motion gets the final state directly. */
+@media (prefers-reduced-motion: reduce) {
+  .skw-note, .skw-note-links, .skw-links, .skw-link-line, .skw-link-dot,
+  .skw-btn, .skw-capture-go, .skw-related-chip, .skw-link-handle {
+    transition: none !important;
+    animation: none !important;
+  }
+  .skw-canvas .skw-note[data-arrived="true"] { animation: none !important; }
+}
 
 /* Sidebar glyph */
 .skw-glyph { display: block; }

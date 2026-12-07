@@ -104,6 +104,12 @@ interface Draft {
   width: NoteWidth
 }
 
+/** One linked neighbour shown in the composer's relation block. */
+interface RelatedNote {
+  note: Note
+  label?: string
+}
+
 /** Props the `main` slot passes through; the wall owns its own data. */
 export interface WallPageProps {
   api: ClientApi
@@ -274,6 +280,10 @@ function Composer({
   onChange,
   onSave,
   onCancel,
+  related,
+  onAddRelated,
+  onRemoveRelated,
+  onNavigateRelated,
 }: {
   draft: Draft
   t: Translate
@@ -284,6 +294,11 @@ function Composer({
   onChange(patch: Partial<Draft>): void
   onSave(): void
   onCancel(): void
+  /** The relation neighbourhood of the note being edited, empty for a new note. */
+  related: readonly RelatedNote[]
+  onAddRelated(): void
+  onRemoveRelated(note: Note): void
+  onNavigateRelated(note: Note): void
 }): JSX.Element {
   /**
    * An EXISTING note opens as a reader, a new one opens as a writer.
@@ -296,6 +311,8 @@ function Composer({
    */
   const [preview, setPreview] = useState(draft.id !== null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
+  /** A neighbour to open after the user resolves a dirty draft, or null. */
+  const [pendingNavigate, setPendingNavigate] = useState<Note | null>(null)
   /**
    * The sheet's size, restored from the last session.
    *
@@ -334,10 +351,28 @@ function Composer({
   const requestClose = (): void => {
     if (busy) return
     if (dirty) {
+      setPendingNavigate(null)
       setConfirmDiscard(true)
       return
     }
     onCancel()
+  }
+
+  /**
+   * Open a linked neighbour, asking first when the open draft would be lost.
+   *
+   * The relation chips are navigation, so they go through the same discard guard
+   * as closing the sheet. A plain "close then open" would silently throw away the
+   * text the user was editing in the note they are looking at.
+   */
+  const navigateRelated = (note: Note): void => {
+    if (busy) return
+    if (dirty) {
+      setPendingNavigate(note)
+      setConfirmDiscard(true)
+      return
+    }
+    onNavigateRelated(note)
   }
 
   const save = (): void => {
@@ -443,6 +478,44 @@ function Composer({
               ))}
             </div>
           </div>
+          {draft.id !== null && (
+            <div className="skw-related">
+              <div className="skw-related-head">
+                <span>{t('relatedNotes')}</span>
+                <span className="skw-spacer" />
+                <button className="skw-related-add" type="button" onClick={onAddRelated} disabled={busy}>
+                  + {t('addRelated')}
+                </button>
+              </div>
+              {related.length === 0 ? (
+                <p className="skw-related-empty">{t('noRelated')}</p>
+              ) : (
+                <div className="skw-related-list">
+                  {related.map(({ note, label }) => (
+                    <span key={note.id} className="skw-related-chip" data-color={note.color}>
+                      <button
+                        className="skw-related-open"
+                        type="button"
+                        title={note.title || plainTextSummary(note.body, 80)}
+                        onClick={() => navigateRelated(note)}
+                      >
+                        {note.title || plainTextSummary(note.body, 40)}
+                      </button>
+                      {label !== undefined && <span className="skw-related-label">{label}</span>}
+                      <button
+                        className="skw-related-remove"
+                        type="button"
+                        aria-label={t('disconnect')}
+                        title={t('disconnect')}
+                        onClick={() => onRemoveRelated(note)}
+                        disabled={busy}
+                      >×</button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {/* The save failure belongs HERE: this is what the user is looking at
               while pressing Save, and the page banner is behind the scrim. */}
           {error !== '' && <p className="skw-error" role="alert">{error}</p>}
@@ -504,8 +577,14 @@ function Composer({
           confirmLabel={t('discard')}
           cancelLabel={t('keepEditing')}
           busy={false}
-          onConfirm={() => { setConfirmDiscard(false); onCancel() }}
-          onCancel={() => setConfirmDiscard(false)}
+          onConfirm={() => {
+            setConfirmDiscard(false)
+            const target = pendingNavigate
+            setPendingNavigate(null)
+            if (target !== null) onNavigateRelated(target)
+            else onCancel()
+          }}
+          onCancel={() => { setConfirmDiscard(false); setPendingNavigate(null) }}
         />
       )}
     </div>
@@ -682,6 +761,12 @@ const NoteCard = memo(function NoteCard({
       }}
       onDoubleClick={() => actions.edit(note)}
       onKeyDown={(event) => {
+        if (isComposingEvent(event)) return
+        if ((event.key === 'l' || event.key === 'L') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          event.preventDefault()
+          actions.openLinkPicker(note)
+          return
+        }
         if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
           event.preventDefault()
           actions.edit(note)
@@ -758,6 +843,11 @@ const NoteCard = memo(function NoteCard({
       <div className="skw-note-foot">
         <span>{formatTime(note.updatedAt, locale)}</span>
         <span className="skw-spacer" />
+        {linkCount > 0 && (
+          <span className="skw-note-links" title={t('linksCount', { count: linkCount })} aria-hidden="true">
+            ↔ {linkCount}
+          </span>
+        )}
         {/*
           A note whose frontmatter could not be read keeps rendering with default
           attributes rather than disappearing. That fail-soft choice is only
@@ -784,7 +874,7 @@ const NoteCard = memo(function NoteCard({
  * to show that Markdown syntax verbatim in the list, which read as noise in the
  * one place the user is scanning for a title.
  */
-function NoteRow({ note, t, locale, onEdit }: { note: Note; t: Translate; locale: string; onEdit(note: Note): void }): JSX.Element {
+function NoteRow({ note, t, locale, linkCount = 0, onEdit }: { note: Note; t: Translate; locale: string; linkCount?: number; onEdit(note: Note): void }): JSX.Element {
   const summary = plainTextSummary(note.body, 80)
   return (
     <button className="skw-row" type="button" data-color={note.color} data-archived={note.archived} onClick={() => onEdit(note)}>
@@ -792,6 +882,7 @@ function NoteRow({ note, t, locale, onEdit }: { note: Note; t: Translate; locale
       <span className="skw-row-title">{note.title || summary}</span>
       {note.tags.length > 0 && <span className="skw-row-tags">{note.tags.map((tag) => `#${tag}`).join(' ')}</span>}
       <span className="skw-spacer" />
+      {linkCount > 0 && <span className="skw-row-link" title={t('linksCount', { count: linkCount })} aria-hidden="true">↔ {linkCount}</span>}
       {note.pinned && <span className="skw-row-badge" aria-hidden="true">★</span>}
       <span className="skw-row-time">{formatTime(note.updatedAt, locale)}</span>
     </button>
@@ -1230,8 +1321,10 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    * the stable choice, and `arrangeLayouts` anchors the contour at the origin
    * anyway, so only the half-extents were ever used here.
    */
-  async function tidyWall(): Promise<void> {
-    const ran = await mutate(async () => { await api.arrange(life.current.signal, { centreReserve: CENTRE_RESERVE }) })
+  async function tidyWall(group = false): Promise<void> {
+    const ran = await mutate(async () => {
+      await api.arrange(life.current.signal, group ? { centreReserve: CENTRE_RESERVE, group: true } : { centreReserve: CENTRE_RESERVE })
+    })
     if (!ran) return
     await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
     if (!alive.current) return
@@ -1431,6 +1524,57 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     }
     return degrees
   }, [links])
+
+  /** Short names for edge endpoints, so a focused SVG path announces a relation. */
+  const noteTitles = useMemo(() => {
+    const titles = new Map<string, string>()
+    for (const note of notes) titles.set(note.id, note.title || plainTextSummary(note.body, 40))
+    return titles
+  }, [notes])
+
+  /**
+   * The relation neighbourhood of the note currently open in the composer.
+   *
+   * Only notes present in the loaded projection are offered: a neighbour hidden
+   * by the archive filter has no card to navigate to, and the graph read already
+   * knows the id. New drafts have no id yet, so the block is simply absent.
+   */
+  const draftId = draft === null ? null : draft.id
+  const relatedForDraft = useMemo<RelatedNote[]>(() => {
+    if (draftId === null) return []
+    const byId = new Map(notes.map((note) => [note.id, note]))
+    const seen = new Set<string>()
+    const result: RelatedNote[] = []
+    for (const link of links) {
+      const other: string | null = link.from === draftId ? link.to : link.to === draftId ? link.from : null
+      if (other === null || other === draftId || seen.has(other)) continue
+      const note = byId.get(other)
+      if (note === undefined) continue
+      seen.add(other)
+      result.push(link.label === undefined ? { note } : { note, label: link.label })
+    }
+    return result.sort((left, right) => (left.note.id < right.note.id ? -1 : left.note.id > right.note.id ? 1 : 0))
+  }, [draftId, links, notes])
+
+  /** Open a linked neighbour in the composer (the Composer handles dirty drafts). */
+  function openRelatedNote(note: Note): void {
+    openComposer(note)
+  }
+
+  /** Put the note currently in the composer into the association picker. */
+  function addRelatedFromComposer(): void {
+    if (draftId === null) return
+    const source = notes.find((note) => note.id === draftId)
+    if (source !== undefined) setLinkPicker(source)
+  }
+
+  /** Remove one of the open note's relations, optimistically. */
+  function removeRelatedFromComposer(target: Note): void {
+    if (draftId === null) return
+    const key = edgeKey(draftId, target.id)
+    setLinks((previous) => previous.filter((link) => edgeKey(link.from, link.to) !== key))
+    void mutate(async () => { await api.unlink(draftId, target.id, life.current.signal) })
+  }
 
   /**
    * The selected note, clamped to what is visible.
@@ -2676,7 +2820,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         ) : view === 'list' ? (
           <div className="skw-list">
             {visible.map((note) => (
-              <NoteRow key={note.id} note={note} t={t} locale={activeLocale} onEdit={openComposer} />
+              <NoteRow key={note.id} note={note} t={t} locale={activeLocale} linkCount={linkDegrees.get(note.id) ?? 0} onEdit={openComposer} />
             ))}
             {visible.length === 0 && <p className="skw-list-empty">{emptyCopy}</p>}
           </div>
@@ -2719,6 +2863,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
                 focusId={selectedNoteId}
                 focusKey={focusKey}
                 dimmed={relatedVisible}
+                titles={noteTitles}
                 onSelect={(key) => setSelection({ kind: 'link', key })}
               />
               {visible.map((note) => (
@@ -2923,6 +3068,16 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
                   {key === 'pinned' ? t('sortPinned') : key === 'created' ? t('sortCreated') : t('sortUpdated')}
                 </button>
               ))}
+              {links.length > 0 && (
+                <>
+                  <div className="skw-menu-rule" role="separator" />
+                  <button type="button" role="menuitem" disabled={busy}
+                    onClick={() => { setMenuOpen(false); void tidyWall(true) }}>
+                    <span className="skw-menu-tick" aria-hidden="true" />
+                    {t('arrangeGrouped')}
+                  </button>
+                </>
+              )}
               <div className="skw-menu-rule" role="separator" />
               <button type="button" role="menuitemcheckbox" aria-checked={showArchived} data-on={showArchived}
                 onClick={() => setShowArchived((value) => !value)}>
@@ -2947,7 +3102,11 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       </div>
 
       {draft && (
-        <Composer draft={draft} t={t} locale={activeLocale} busy={busy} error={draftError} status={draftStatus}
+        <Composer key={draft.id ?? 'new'} draft={draft} t={t} locale={activeLocale} busy={busy} error={draftError} status={draftStatus}
+          related={relatedForDraft}
+          onAddRelated={addRelatedFromComposer}
+          onRemoveRelated={removeRelatedFromComposer}
+          onNavigateRelated={openRelatedNote}
           onChange={(patch) => setDraft((current) => (current === null ? current : { ...current, ...patch }))}
           onSave={() => void saveDraft()}
           onCancel={() => { if (!busy) { setDraft(null); setDraftError('') } }} />

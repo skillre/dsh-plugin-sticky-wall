@@ -87,6 +87,69 @@ describe('store links', () => {
     expect((await readdir(dir)).sort()).toEqual([`${first.id}.md`, `${second.id}.md`, LINKS_FILE_NAME].sort())
   })
 
+  it('creates a note next to its anchor and writes the requested relations', async () => {
+    const dir = await notesDir()
+    const store = await makeStore(dir)
+    const anchor = await store.create({ body: 'anchor' })
+    const fresh = await store.create({ body: 'fresh' }, undefined, { links: [anchor.id] })
+
+    // Near the anchor, not wherever the next free spot from the reserve is.
+    expect(fresh.layout).not.toBeNull()
+    expect(anchor.layout).not.toBeNull()
+    expect(Math.hypot(fresh.layout!.x - anchor.layout!.x, fresh.layout!.y - anchor.layout!.y)).toBeLessThan(500)
+    expect((await store.snapshot()).links).toEqual([{ from: fresh.id, to: anchor.id }])
+    expect(await readLinksFile(dir)).toMatchObject({ version: 1, links: [{ from: fresh.id, to: anchor.id }] })
+  })
+
+  it('refuses create links with an unknown target and leaves no note behind', async () => {
+    const store = await makeStore()
+    const before = await store.list(true)
+    await expect(store.create({ body: 'orphan' }, undefined, { links: ['absent'] })).rejects.toMatchObject({ code: 'not-found' })
+    expect(await store.list(true)).toHaveLength(before.length)
+    expect((await store.snapshot()).links).toEqual([])
+  })
+
+  it('rolls a create with links back when the relation file cannot be written', async () => {
+    const dir = await notesDir()
+    const store = await makeStore(dir)
+    const anchor = await store.create({ body: 'anchor' })
+    await writeFile(join(dir, LINKS_FILE_NAME), '{not json', 'utf8')
+    const before = await store.list(true)
+
+    await expect(store.create({ body: 'fresh' }, undefined, { links: [anchor.id] })).rejects.toMatchObject({ code: 'links-unreadable' })
+    // The note is removed again; the bad file is untouched.
+    expect(await store.list(true)).toHaveLength(before.length)
+    expect(await readFile(join(dir, LINKS_FILE_NAME), 'utf8')).toBe('{not json')
+  })
+
+  it('arranges into related clusters when group is asked for', async () => {
+    const store = await makeStore()
+    const notes: Note[] = []
+    for (let index = 0; index < 12; index += 1) notes.push(await store.create({ body: `note ${index}` }))
+    const links: Link[] = Array.from({ length: 8 }, (_, index) => ({
+      from: notes[index]!.id,
+      to: notes[index + 1]!.id,
+    }))
+    for (const link of links) await store.link(link.from, link.to)
+
+    await store.arrange()
+    const plain = await store.list(true, 'pinned')
+    await store.arrange({ group: true })
+    const grouped = await store.list(true, 'pinned')
+    const mean = (list: Note[]): number => {
+      const byId = new Map(list.map((note) => [note.id, note]))
+      let total = 0
+      for (const link of links) {
+        const a = byId.get(link.from)!
+        const b = byId.get(link.to)!
+        total += Math.hypot(a.layout!.x - b.layout!.x, a.layout!.y - b.layout!.y)
+      }
+      return total / links.length
+    }
+    expect(mean(grouped)).toBeLessThan(mean(plain))
+    expect((await store.snapshot()).links).toHaveLength(links.length)
+  })
+
   it('keeps the graph across a reopen', async () => {
     const dir = await notesDir()
     const firstStore = await makeStore(dir)

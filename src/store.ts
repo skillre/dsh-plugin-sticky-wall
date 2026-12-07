@@ -43,7 +43,7 @@
 
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { arrangeLayouts, clampLayout, findFreeLayout, normalizeReserve, normalizeWidth, sameLayout } from './layout.js'
+import { arrangeLayouts, clampLayout, findFreeLayout, footprintOf, layoutOf, normalizeReserve, normalizeWidth, sameLayout } from './layout.js'
 import { fileNameOf, idOfFile, isNoteId, parseNoteFile, serializeNoteFile } from './frontmatter.js'
 import { LINKS_FILE_NAME, edgeKey, normalizeLink, parseLinksFile, pruneLinks, serializeLinksFile, type LinksFileError } from './links.js'
 import { migrateNotes } from './migrate.js'
@@ -1027,12 +1027,20 @@ export class StickyWallStore {
    * is what makes a capture from the centre field appear right next to the field
    * instead of wherever an index-derived spiral happened to reach.
    */
-  async create(input: NoteInput, id?: string, options: { centreReserve?: CentreReserve | undefined } = {}): Promise<Note> {
+  async create(
+    input: NoteInput,
+    id?: string,
+    options: { centreReserve?: CentreReserve | undefined; links?: string[] | undefined } = {},
+  ): Promise<Note> {
     this.assertOpen()
     return this.mutate(() => this.createNow(input, id, options))
   }
 
-  private async createNow(input: NoteInput, id?: string, options: { centreReserve?: CentreReserve | undefined } = {}): Promise<Note> {
+  private async createNow(
+    input: NoteInput,
+    id?: string,
+    options: { centreReserve?: CentreReserve | undefined; links?: string[] | undefined } = {},
+  ): Promise<Note> {
     const body = normalizeBody(input?.body)
     const title = normalizeTitle(input?.title)
     // An explicit id becomes a file name, so it has to be one we would accept
@@ -1057,9 +1065,40 @@ export class StickyWallStore {
     // The cap and the free-spot search both need the current wall; read it once.
     const existing = await this.readAll(await this.scan())
     this.assertRoom(existing, 1)
+    const noteId = id ?? globalThis.crypto.randomUUID()
+    /**
+     * Validate every requested relation BEFORE the note exists.
+     *
+     * A create that names an absent or duplicate target must not leave a note
+     * behind that the caller believes failed; the same rule as a batch delete.
+     * The first target is also the placement anchor.
+     */
+    const linkTargets = Array.isArray(options.links)
+      ? [...new Set(options.links.map((target) => String(target)))]
+      : []
+    if (linkTargets.length > LIMITS.linksPerNote) {
+      throw new WallError('link-limit', `A note can hold at most ${String(LIMITS.linksPerNote)} associations.`, {
+        kind: 'linksPerNote',
+        limit: LIMITS.linksPerNote,
+      })
+    }
+    const existingById = new Map(existing.map((candidate) => [candidate.id, candidate]))
+    for (const target of linkTargets) {
+      if (!isNoteId(target) || target === noteId) {
+        throw new WallError('link-self', 'A note cannot be linked to itself.', { id: target })
+      }
+      if (!existingById.has(target)) throw new WallError('not-found', `No note with id ${JSON.stringify(target)}.`, { id: target })
+    }
+    const anchorNote = linkTargets.length === 0 ? undefined : existingById.get(linkTargets[0]!)
+    const anchor = anchorNote === undefined
+      ? undefined
+      : (() => {
+          const box = footprintOf(anchorNote, layoutOf(anchorNote, existing.indexOf(anchorNote)))
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        })()
     const stamp = this.now().toISOString()
     const note: Note = {
-      id: id ?? globalThis.crypto.randomUUID(),
+      id: noteId,
       title,
       body,
       tags: normalizeTags(input?.tags),
@@ -1075,9 +1114,24 @@ export class StickyWallStore {
     // grows outward — so the user's tenth capture could land a screen away from
     // where they were looking, which reads as the capture having failed.
     if (note.layout === null) {
-      note.layout = findFreeLayout(note, project(existing, true, 'pinned'), { centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE) })
+      note.layout = findFreeLayout(note, project(existing, true, 'pinned'), {
+        centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE),
+        ...(anchor === undefined ? {} : { anchor }),
+      })
     }
     await this.writeNote(note)
+    // Relations are written one at a time, after the note exists (an edge needs
+    // a real endpoint). If any write fails, the note is removed and its edges
+    // pruned, so a failed create leaves the wall exactly as it was.
+    for (const target of linkTargets) {
+      try {
+        await this.linkNow(note.id, target)
+      } catch (error) {
+        await this.dropFile(note.id).catch(() => {})
+        await this.pruneLinksAfterRemoval([note.id]).catch(() => {})
+        throw error
+      }
+    }
     return note
   }
 
@@ -1366,18 +1420,25 @@ export class StickyWallStore {
    * without refetching the whole wall, and pressing tidy on an already-tidy
    * wall is a no-op instead of a write storm.
    */
-  async arrange(options: { centreReserve?: CentreReserve | undefined } = {}): Promise<Note[]> {
+  async arrange(options: { centreReserve?: CentreReserve | undefined; group?: boolean | undefined } = {}): Promise<Note[]> {
     this.assertOpen()
     return this.mutate(() => this.arrangeNow(options))
   }
 
-  private async arrangeNow(options: { centreReserve?: CentreReserve | undefined } = {}): Promise<Note[]> {
+  private async arrangeNow(options: { centreReserve?: CentreReserve | undefined; group?: boolean | undefined } = {}): Promise<Note[]> {
     // Every note, archived ones included. Packing only the live set left an
     // archived-but-visible card at its dragged position, on top of the freshly
     // tidied ones — the wall has to be tidy in every filter, not just the
     // default one.
     const current = project(await this.readAll(await this.scan()), true, 'pinned')
-    const planned = arrangeLayouts(current, { centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE) })
+    // Only the explicit grouped mode reads the relation file; the default tidy
+    // keeps its old cost and its old result.
+    const links = options.group === true ? (await this.loadLinksFile()).links : []
+    const planned = arrangeLayouts(current, {
+      centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE),
+      group: options.group === true,
+      links,
+    })
     const changed: Note[] = []
     for (const note of current) {
       const target = planned.get(note.id)

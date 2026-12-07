@@ -2118,6 +2118,52 @@ describe('canvas association layer', () => {
     expect(card.getAttribute('aria-label')).toContain(t('linksCount', { count: 1 }))
   })
 
+  it('shows the association count on canvas cards and in grid/list views', async () => {
+    const [first, second] = twoNotes()
+    const api = makeApi({
+      list: async () => ({ ...snapshot([first, second]), links: [{ from: first.id, to: second.id }] }),
+    })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-note-links')).not.toBeNull())
+    expect(document.querySelector('.skw-note-links')?.textContent).toContain('1')
+
+    fireEvent.click(screen.getByRole('button', { name: copy('view_grid') }))
+    await waitFor(() => expect(document.querySelector('.skw-grid')).not.toBeNull())
+    expect(document.querySelector('.skw-note-links')?.textContent).toContain('1')
+
+    fireEvent.click(screen.getByRole('button', { name: copy('view_list') }))
+    await waitFor(() => expect(document.querySelector('.skw-list')).not.toBeNull())
+    expect(document.querySelector('.skw-row-link')?.textContent).toContain('1')
+  })
+
+  it('opens the relation picker from the L key on a focused card', async () => {
+    const [first, second] = twoNotes()
+    const api = makeApi({ list: async () => ({ ...snapshot([first, second]), links: [] }) })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(2))
+
+    const card = document.querySelector(`[data-note-id="${first.id}"]`) as HTMLElement
+    card.focus()
+    fireEvent.keyDown(card, { key: 'l' })
+    await waitFor(() => expect(screen.getByRole('dialog', { name: copy('linkPickerTitle') })).toBeTruthy())
+  })
+
+  it('offers a graph-aware tidy in the overflow menu and sends group: true', async () => {
+    const [first, second] = twoNotes()
+    const api = makeApi({
+      list: async () => ({ ...snapshot([first, second]), links: [{ from: first.id, to: second.id }] }),
+    })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: copy('more') }))
+    const item = await screen.findByRole('menuitem', { name: copy('arrangeGrouped') })
+    fireEvent.click(item)
+    await waitFor(() => {
+      expect(api.arguments.some((call) => call.method === 'arrange' && (call.options as { group?: boolean } | undefined)?.group === true)).toBe(true)
+    })
+  })
+
   it('fades the layer while a card is dragged, then brings it back on release', async () => {
     const [first, second] = twoNotes()
     const api = makeApi({
@@ -2308,6 +2354,60 @@ describe('creating and removing relations', () => {
     await waitFor(() => expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(notes.length))
     return dynamic
   }
+
+  it('shows linked notes in the composer and navigates through a chip', async () => {
+    const [first, second, third] = threeNotes()
+    const dynamic = dynamicApi([first, second, third], [{ from: first.id, to: second.id }])
+    render(<WallPage api={dynamic.api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    fireEvent.click(card(first.id).querySelector(`button[aria-label="${copy('edit')}"]`) as HTMLElement)
+    await waitFor(() => expect(document.querySelector('.skw-related')).not.toBeNull())
+    expect(document.querySelector('.skw-related')?.textContent).toContain('second')
+
+    fireEvent.click(document.querySelector('.skw-related-open') as HTMLElement)
+    await waitFor(() => expect(document.querySelector('.skw-preview-box')?.textContent).toContain('second'))
+    // The new sheet is keyed by note id, so it opens as a fresh reader with the
+    // neighbour's content rather than the previous draft.
+    expect(document.querySelector('.skw-related')).not.toBeNull()
+  })
+
+  it('opens the association picker from the composer and removes a chip', async () => {
+    const [first, second, third] = threeNotes()
+    const dynamic = dynamicApi([first, second, third], [{ from: first.id, to: second.id }])
+    render(<WallPage api={dynamic.api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    fireEvent.click(card(first.id).querySelector(`button[aria-label="${copy('edit')}"]`) as HTMLElement)
+    await waitFor(() => expect(document.querySelector('.skw-related-add')).not.toBeNull())
+
+    fireEvent.click(document.querySelector('.skw-related-add') as HTMLElement)
+    await waitFor(() => expect(screen.getByRole('dialog', { name: copy('linkPickerTitle') })).toBeTruthy())
+    fireEvent.keyDown(screen.getByRole('dialog', { name: copy('linkPickerTitle') }), { key: 'Escape' })
+
+    fireEvent.click(document.querySelector('.skw-related-remove') as HTMLElement)
+    await waitFor(() => expect(dynamic.api.calls).toContain('unlink'))
+    await waitFor(() => expect(document.querySelector('.skw-related')?.textContent).toContain(copy('noRelated')))
+    expect(document.querySelector('.skw-links')).toBeNull()
+  })
+
+  it('asks before navigating away from an edited draft', async () => {
+    const [first, second, third] = threeNotes()
+    const dynamic = dynamicApi([first, second, third], [{ from: first.id, to: second.id }])
+    render(<WallPage api={dynamic.api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    fireEvent.click(card(first.id).querySelector(`button[aria-label="${copy('edit')}"]`) as HTMLElement)
+    await waitFor(() => expect(document.querySelector('.skw-related-open')).not.toBeNull())
+    // Switch to the writer and make the draft dirty.
+    fireEvent.click(sheetButton(copy('edit')))
+    fireEvent.change(document.querySelector('.skw-ed-input') as HTMLTextAreaElement, { target: { value: 'edited first' } })
+
+    fireEvent.click(document.querySelector('.skw-related-open') as HTMLElement)
+    await waitFor(() => expect(screen.getByRole('dialog', { name: copy('discardDraft') })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: copy('discard') }))
+    await waitFor(() => expect(document.querySelector('.skw-preview-box')?.textContent).toContain('second'))
+  })
 
   it('creates a relation through the handle picker and selects the source', async () => {
     const [first, second, third] = threeNotes()

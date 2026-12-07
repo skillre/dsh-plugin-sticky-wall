@@ -355,10 +355,19 @@ export type WallRequest = {
  */
  | {
     action: 'revision';
-} | {
+}
+/**
+ * Create a note, optionally anchored next to and linked to existing notes.
+ *
+ * `links` names notes the new note should be related to; the Host validates
+ * every id and places the card near the first one before writing anything. The
+ * relation is the same undirected edge `link` would create.
+ */
+ | {
     action: 'create';
     note: NoteInput;
     centreReserve?: CentreReserve;
+    links?: string[];
 } | {
     action: 'update';
     id: string;
@@ -395,9 +404,15 @@ export type WallRequest = {
     action: 'move';
     id: string;
     layout: NoteLayout;
-} | {
+}
+/**
+ * Tidy the wall. `group` asks for graph-aware packing (related notes closer
+ * together); omitted/false keeps the established area-first arrangement.
+ */
+ | {
     action: 'arrange';
     centreReserve?: CentreReserve;
+    group?: boolean;
 };
 /** The fields a Client may submit when creating a note. */
 export interface NoteInput {

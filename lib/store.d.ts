@@ -355,6 +355,7 @@ export declare class StickyWallStore {
      */
     create(input: NoteInput, id?: string, options?: {
         centreReserve?: CentreReserve | undefined;
+        links?: string[] | undefined;
     }): Promise<Note>;
     private createNow;
     /** Apply one patch; `updatedAt` moves only when a field actually changed. */
@@ -432,6 +433,7 @@ export declare class StickyWallStore {
      */
     arrange(options?: {
         centreReserve?: CentreReserve | undefined;
+        group?: boolean | undefined;
     }): Promise<Note[]>;
     private arrangeNow;
     /**

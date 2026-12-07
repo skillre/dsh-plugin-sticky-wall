@@ -39,7 +39,7 @@ const store = {
       revision: store.revision,
     }
   },
-  async create(input: { body: string }, _id?: string, options?: { centreReserve?: { halfWidth: number; halfHeight: number } }) {
+  async create(input: { body: string }, _id?: string, options?: { centreReserve?: { halfWidth: number; halfHeight: number }; links?: string[] }) {
     store.lastCreateOptions = options
     const note = {
       id: 'n1', title: '', body: input.body, tags: [], color: 'yellow' as const,
@@ -85,12 +85,12 @@ const store = {
     store.notes.set(id, next)
     return next
   },
-  async arrange(options?: { centreReserve?: { halfWidth: number; halfHeight: number } }) {
+  async arrange(options?: { centreReserve?: { halfWidth: number; halfHeight: number }; group?: boolean }) {
     store.lastArrangeOptions = options
     return [...store.notes.values()]
   },
-  lastCreateOptions: undefined as { centreReserve?: { halfWidth: number; halfHeight: number } } | undefined,
-  lastArrangeOptions: undefined as { centreReserve?: { halfWidth: number; halfHeight: number } } | undefined,
+  lastCreateOptions: undefined as { centreReserve?: { halfWidth: number; halfHeight: number }; links?: string[] } | undefined,
+  lastArrangeOptions: undefined as { centreReserve?: { halfWidth: number; halfHeight: number }; group?: boolean } | undefined,
   lastLink: undefined as Link | undefined,
   lastUnlink: undefined as { from: string; to: string } | undefined,
 }
@@ -406,6 +406,24 @@ describe('sticky-wall transport', () => {
     const bad = await route.fetch(request({ action: 'arrange', centreReserve: { halfWidth: 'wide', halfHeight: 1 } }, 'rpc-bad'))
     const document = await body(bad)
     expect(document.result).toMatchObject({ ok: false, error: { code: 'sticky-wall/bad-request' } })
+  })
+
+  it('passes create links and the grouped tidy flag through to the store', async () => {
+    const route = createExecuteRoute(actions)
+    await route.fetch(request({ action: 'create', note: { body: 'related' }, links: ['a', 'b'] }, 'rpc-create-links'))
+    expect(store.lastCreateOptions).toEqual({ links: ['a', 'b'] })
+
+    await route.fetch(request({ action: 'arrange', group: true }, 'rpc-group'))
+    expect(store.lastArrangeOptions).toEqual({ group: true })
+
+    // The array is bounded at the wire boundary; a link-picker cannot send an
+    // unbounded create in one request.
+    const tooMany = await body(await route.fetch(request({
+      action: 'create',
+      note: { body: 'x' },
+      links: Array.from({ length: LIMITS.linksPerNote + 1 }, (_, index) => `n${index}`),
+    }, 'rpc-too-many-links')))
+    expect(tooMany.result).toMatchObject({ ok: false, error: { code: 'sticky-wall/bad-request' } })
   })
 
   it('reports a storage-open failure on the first request instead of at registration', async () => {

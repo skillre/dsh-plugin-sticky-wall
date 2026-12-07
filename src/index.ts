@@ -288,7 +288,8 @@ function renderWall(value: unknown): string {
   }
   if (action === 'arrange') {
     const notes = Array.isArray(data.changed) ? (data.changed as Note[]) : []
-    return notes.length === 0 ? 'The wall was already tidy.' : `Tidied ${notes.length} note${notes.length === 1 ? '' : 's'} into the shelf arrangement.`
+    const mode = data.grouped === true ? ' into related clusters' : ' into the shelf arrangement'
+    return notes.length === 0 ? 'The wall was already tidy.' : `Tidied ${notes.length} note${notes.length === 1 ? '' : 's'}${mode}.`
   }
   if (action === 'delete' || action === 'clear-archived') {
     const removed = Array.isArray(data.removed) ? data.removed.length : 0
@@ -351,6 +352,8 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
           width: { type: 'string', enum: ['sm', 'md', 'lg'], description: 'Card width preset. Used by create and move.' },
           rotate: { type: 'number', description: 'Card tilt in degrees, clamped to ±12. Used by create and move.' },
           limit: { type: 'integer', description: `list only: how many notes to return (1–${LIMITS.listLimit}, default 20).` },
+          links: { type: 'array', items: { type: 'string' }, description: 'create only: existing note ids to relate the new note to. The first one anchors the placement; the note is not created if any id is unknown.' },
+          group: { type: 'boolean', description: 'arrange only: cluster related notes together instead of ordering purely by card size.' },
         },
       },
       timeoutMs: 20_000,
@@ -422,16 +425,21 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
           }
           case 'create': {
             const placement = layoutFrom()
+            const links = Array.isArray(args.links) ? args.links.map(String) : undefined
             return {
               action: 'create',
-              note: await store.create({
-                body: String(args.body ?? ''),
-                ...(typeof args.title === 'string' ? { title: args.title } : {}),
-                ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
-                ...(typeof args.color === 'string' ? { color: args.color as NoteColor } : {}),
-                ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
-                ...(placement === undefined ? {} : { layout: placement }),
-              }),
+              note: await store.create(
+                {
+                  body: String(args.body ?? ''),
+                  ...(typeof args.title === 'string' ? { title: args.title } : {}),
+                  ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
+                  ...(typeof args.color === 'string' ? { color: args.color as NoteColor } : {}),
+                  ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+                  ...(placement === undefined ? {} : { layout: placement }),
+                },
+                undefined,
+                links === undefined ? {} : { links },
+              ),
             }
           }
           case 'update':
@@ -492,8 +500,10 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
             return { action: 'delete', removed: await store.remove((args.ids as string[] | undefined) ?? []) }
           case 'clear-archived':
             return { action: 'clear-archived', removed: await store.clearArchived() }
-          case 'arrange':
-            return { action: 'arrange', changed: await store.arrange() }
+          case 'arrange': {
+            const grouped = args.group === true
+            return { action: 'arrange', grouped, changed: await store.arrange({ group: grouped }) }
+          }
           default:
             throw new Error(`Unknown sticky_wall action ${JSON.stringify(args.action)}.`)
         }

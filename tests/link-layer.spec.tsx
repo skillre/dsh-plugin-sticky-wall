@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LinkLayer } from '../src/client/link-layer.jsx'
 import type { EdgeBox } from '../src/client/edges.js'
 import { edgeKey, type Link } from '../src/types.js'
@@ -154,5 +154,32 @@ describe('LinkLayer selection tones', () => {
     const byKey = new Map(groups.map((group) => [group.getAttribute('data-key'), group]))
     expect(byKey.get(edgeKey('a', 'b'))?.getAttribute('data-tone')).toBe('focus')
     expect(byKey.get(edgeKey('b', 'c'))?.getAttribute('data-tone')).toBe('dim')
+  })
+})
+
+
+describe('LinkLayer keyboard selection', () => {
+  it('exposes each edge as a labelled button and selects it with Enter', () => {
+    const onSelect = vi.fn()
+    const { container } = render(
+      <LinkLayer
+        links={[{ from: 'a', to: 'b' }]}
+        boxes={boxes([['a', 0, 0], ['b', 300, 0]])}
+        zoom={1}
+        onSelect={onSelect}
+        titles={new Map([['a', 'Alpha'], ['b', 'Beta']])}
+      />,
+    )
+    const hit = container.querySelector('.skw-link-hit') as SVGPathElement
+    expect(hit.getAttribute('tabindex')).toBe('0')
+    expect(hit.getAttribute('role')).toBe('button')
+    expect(hit.getAttribute('aria-label')).toBe('Alpha ↔ Beta')
+    fireEvent.keyDown(hit, { key: 'Enter' })
+    expect(onSelect).toHaveBeenCalledWith(pairKey)
+  })
+
+  it('keeps paths out of the tab order when the layer is read-only', () => {
+    const { container } = renderLayer([pair])
+    expect((container.querySelector('.skw-link-hit') as SVGPathElement).hasAttribute('tabindex')).toBe(false)
   })
 })

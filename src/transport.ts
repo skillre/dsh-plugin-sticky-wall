@@ -71,7 +71,7 @@ export interface WallActions {
   revisionOf(): Promise<number>
   /** Absolute directory the notes live in. */
   readonly notesDir: string
-  create(input: NoteInput, id?: string, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note>
+  create(input: NoteInput, id?: string, options?: { centreReserve?: CentreReserve | undefined; links?: string[] | undefined }): Promise<Note>
   update(id: string, patch: NotePatch): Promise<Note>
   /**
    * Create (or relabel) one undirected association.
@@ -86,7 +86,7 @@ export interface WallActions {
   remove(ids: string[]): Promise<string[]>
   clearArchived(): Promise<string[]>
   move(id: string, layout: NoteLayout): Promise<Note>
-  arrange(options?: { centreReserve?: CentreReserve | undefined }): Promise<Note[]>
+  arrange(options?: { centreReserve?: CentreReserve | undefined; group?: boolean | undefined }): Promise<Note[]>
 }
 
 const envelopeSchema = z.object({
@@ -159,6 +159,10 @@ const requestSchema = z.discriminatedUnion('action', [
       // The Client's zoom-corrected centre reserve, so a note created without a
       // layout is placed in a gap that is genuinely free on screen.
       centreReserve: reserveSchema.optional(),
+      // Existing notes to relate the new note to. The first one is also the
+      // anchor for its placement, which is why this belongs to the create
+      // request rather than a follow-up link call.
+      links: z.array(idSchema).max(LIMITS.linksPerNote).optional(),
     })
     .strict(),
   z
@@ -188,7 +192,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('delete'), ids: idsSchema }).strict(),
   z.object({ action: z.literal('clear-archived') }).strict(),
   z.object({ action: z.literal('move'), id: idSchema, layout: layoutSchema }).strict(),
-  z.object({ action: z.literal('arrange'), centreReserve: reserveSchema.optional() }).strict(),
+  z.object({ action: z.literal('arrange'), centreReserve: reserveSchema.optional(), group: z.boolean().optional() }).strict(),
 ])
 
 /** A JSON response with no-store caching; the wall is always live state. */
@@ -232,8 +236,12 @@ async function dispatch(actions: WallActions, request: WallRequest): Promise<unk
     }
     case 'revision':
       return { revision: await actions.revisionOf() }
-    case 'create':
-      return { action: 'create', changed: [await actions.create(request.note, undefined, { centreReserve: request.centreReserve })], removed: [] } satisfies MutationResult
+    case 'create': {
+      const options: { centreReserve?: CentreReserve; links?: string[] } = {}
+      if (request.centreReserve !== undefined) options.centreReserve = request.centreReserve
+      if (request.links !== undefined) options.links = request.links
+      return { action: 'create', changed: [await actions.create(request.note, undefined, options)], removed: [] } satisfies MutationResult
+    }
     case 'update':
       return { action: 'update', changed: [await actions.update(request.id, request.patch)], removed: [] } satisfies MutationResult
     case 'link':
@@ -248,8 +256,12 @@ async function dispatch(actions: WallActions, request: WallRequest): Promise<unk
       return { action: 'clear-archived', changed: [], removed: await actions.clearArchived() } satisfies MutationResult
     case 'move':
       return { action: 'move', changed: [await actions.move(request.id, request.layout)], removed: [] } satisfies MutationResult
-    case 'arrange':
-      return { action: 'arrange', changed: await actions.arrange({ centreReserve: request.centreReserve }), removed: [] } satisfies MutationResult
+    case 'arrange': {
+      const options: { centreReserve?: CentreReserve; group?: boolean } = {}
+      if (request.centreReserve !== undefined) options.centreReserve = request.centreReserve
+      if (request.group !== undefined) options.group = request.group
+      return { action: 'arrange', changed: await actions.arrange(options), removed: [] } satisfies MutationResult
+    }
   }
 }
 

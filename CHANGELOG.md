@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.13.0
+
+### Minor Changes
+
+- Make the association layer part of everyday use: a graph-aware tidy, relation-aware creation, a linked-notes panel in the note sheet, degree badges, and keyboard access to relations.
+
+  **Why.** 0.12.0 could draw a graph, but the graph did not help you arrange, create around, or navigate it. "Tidy" scattered linked notes at random because it only knew about card areas; a note created next to a neighbour still landed beside the capture field; and a relation was only discoverable by clicking an SVG line. The relation data was already there, so this release spends it on the three places people actually use it: getting the wall in order, starting the next note near what it belongs to, and moving between connected notes while reading.
+
+  **What changed.** `arrangeLayouts` accepts `{ group: true, links }`: it walks connected components (largest first, BFS from the highest-degree node inside each) and, after framing, prefers slots near already-placed neighbours before falling back to wall shape and clearance. The default tidy path is untouched and was verified byte-for-byte against the previous implementation (0/1/3/14/40/100-card walls); synthetic graphs improve their mean edge length by 31–42%. The `arrange` request, client API and `sticky_wall` tool expose the same `group` flag, and the dock's overflow menu gains "Tidy by links".
+
+  `create` accepts `links: [id…]`: the Host validates every target before writing anything, anchors the new card's free-spot search on the first target's centre instead of the capture field, writes the note, then creates the relations; any failure removes the note and prunes the edges it had created. The tool's `create` accepts the same `links` array, so "make a note next to this one" is one call.
+
+  The composer sheet gains a **Linked notes** block: neighbour chips navigate to that note (with the existing unsaved-draft confirmation), `×` disconnects, and `+ Link…` opens the picker. Cards and list rows show a `↔ N` degree badge; a focused card opens the picker with `L`; each edge's hit path is a labelled, tab-focusable button (`Enter`/`Space` selects it, the existing `Delete` removes it). `prefers-reduced-motion` now turns off the arrival, dim, hover and pending-line animations.
+
+  **Compatibility.** No data format, schema or migration change: `links.json` is exactly the 0.12 format. `group` and `create.links` are optional request fields, and the default tidy produces the same bytes as before, so a 0.12 client keeps working against a 0.13 Host and vice versa. The new keyboard affordances are additive; pointer interaction is unchanged. README (both languages) and the design document were updated, including the deferred 0.13 items that remain out of scope (graph-only read-only view, relation types/arrows, label editor).
+
 ## 0.12.0
 
 ### Minor Changes

@@ -51,8 +51,10 @@ export interface LinkLayerProps {
    * the page keeps everything normal and only marks the card itself.
    */
   dimmed?: boolean | undefined
-  /** Called when the user clicks an edge's hit target. */
+  /** Called when the user clicks or keyboard-selects an edge. */
   onSelect?: ((key: string) => void) | undefined
+  /** Human titles for the endpoints, used in each edge's accessible name. */
+  titles?: ReadonlyMap<string, string> | undefined
 }
 
 /** One drawable curve, with everything the layer needs at render time. */
@@ -72,7 +74,7 @@ interface RenderLink {
  * every endpoint missing from `boxes`. An empty SVG would still be a hit-test
  * surface and a compositing layer, so it is deliberately not mounted.
  */
-export function LinkLayer({ links, boxes, zoom, focusKey = null, focusId = null, dimmed = false, onSelect }: LinkLayerProps): JSX.Element | null {
+export function LinkLayer({ links, boxes, zoom, focusKey = null, focusId = null, dimmed = false, onSelect, titles }: LinkLayerProps): JSX.Element | null {
   const items = useMemo<RenderLink[]>(() => {
     const next: RenderLink[] = []
     for (const link of links) {
@@ -143,8 +145,21 @@ export function LinkLayer({ links, boxes, zoom, focusKey = null, focusId = null,
               className="skw-link-hit"
               d={item.geometry.d}
               strokeWidth={hitWidth}
+              // Only edges the wall can DO something with are in the tab order;
+              // an SVG path is otherwise a dead stop for a keyboard user.
+              tabIndex={onSelect === undefined ? undefined : 0}
+              role={onSelect === undefined ? undefined : 'button'}
+              aria-label={onSelect === undefined
+                ? undefined
+                : `${titles?.get(item.from) ?? item.from} ↔ ${titles?.get(item.to) ?? item.to}`}
               onPointerDown={onSelect === undefined ? undefined : (event) => { event.stopPropagation() }}
               onClick={onSelect === undefined ? undefined : (event) => {
+                event.stopPropagation()
+                onSelect(item.key)
+              }}
+              onKeyDown={onSelect === undefined ? undefined : (event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
                 event.stopPropagation()
                 onSelect(item.key)
               }}

@@ -51,6 +51,7 @@ export interface WallActions {
     readonly notesDir: string;
     create(input: NoteInput, id?: string, options?: {
         centreReserve?: CentreReserve | undefined;
+        links?: string[] | undefined;
     }): Promise<Note>;
     update(id: string, patch: NotePatch): Promise<Note>;
     /**
@@ -68,6 +69,7 @@ export interface WallActions {
     move(id: string, layout: NoteLayout): Promise<Note>;
     arrange(options?: {
         centreReserve?: CentreReserve | undefined;
+        group?: boolean | undefined;
     }): Promise<Note[]>;
 }
 /**

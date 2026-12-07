@@ -149,6 +149,15 @@ describe('@skillre/dsh-plugin-sticky-wall', () => {
       expect(await exec({ action: 'unlink', from: firstId, to: secondId })).toMatchObject({ removed: false })
       expect((await exec({ action: 'links' })).links).toEqual([])
 
+      // Creating a note with a requested relation anchors it and writes the
+      // edge in one tool call; grouped tidy then reports the mode it used.
+      const third = await exec({ action: 'create', body: 'third', links: [firstId] })
+      const thirdId = (third.note as { id: string }).id
+      expect((await exec({ action: 'links' })).links).toEqual([{ from: thirdId, to: firstId }])
+      const arranged = await exec({ action: 'arrange', group: true })
+      expect(arranged.grouped).toBe(true)
+      expect(render(arranged)).toContain('related clusters')
+
       // A write changes the wall; it is not concurrency-safe. A read is.
       expect(tool.isConcurrencySafe({ action: 'link' })).toBe(false)
       expect(tool.isConcurrencySafe({ action: 'unlink' })).toBe(false)
