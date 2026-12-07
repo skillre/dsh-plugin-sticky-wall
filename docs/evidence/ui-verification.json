@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-07T14:02:18.235Z",
+  "capturedAt": "2026-12-07T14:39:08.677Z",
   "viewport": "1440x900@2x",
   "locale": "zh",
   "screenshots": [
@@ -15,7 +15,7 @@
     {
       "check": "shell-overlays-dismissed",
       "ok": true,
-      "detail": "2 overlay control(s) used"
+      "detail": "3 overlay control(s) used"
     },
     {
       "check": "sidebar-entry-present",
@@ -180,7 +180,7 @@
     {
       "check": "canvas-positions-cards-absolutely",
       "ok": true,
-      "detail": "left=-145.2px top=127.8px transform=rotate(-0.8deg) id=1195a3f0-63d9-4635-a7cc-127369d61088"
+      "detail": "left=-210.9px top=-33.2px transform=rotate(0.8deg) id=b32a4e6f-21b8-4931-b634-b87464a976c4"
     },
     {
       "check": "canvas-tidy-repacks-the-wall",
@@ -195,42 +195,42 @@
     {
       "check": "canvas-camera-frames-the-wall-centre",
       "ok": true,
-      "detail": "offset=(1,-35)px inside=true transform=translate3d(89px, 0px, 0px) scale(1)"
+      "detail": "offset=(0,-33)px inside=true transform=translate3d(912.5px, -20px, 0px) scale(1)"
     },
     {
       "check": "canvas-camera-is-a-transform-not-scroll",
       "ok": true,
-      "detail": "transform=translate3d(89px, 0px, 0px) scale(1) overflow=hidden scroll=0"
+      "detail": "transform=translate3d(912.5px, -20px, 0px) scale(1) overflow=hidden scroll=0"
     },
     {
       "check": "canvas-drag-persists-placement",
       "ok": true,
-      "detail": "147.7px,405.9px -> 243.7px,651.5px"
+      "detail": "-830.2px,286.1px -> -734.2px,32.5px"
     },
     {
       "check": "canvas-drag-keeps-rotation",
       "ok": true,
-      "detail": "rotate(-0.8deg)"
+      "detail": "rotate(0.8deg)"
     },
     {
       "check": "canvas-drag-on-paper-pans-the-camera",
       "ok": true,
-      "detail": "(89,0) -> (209,-60) cursor=grab"
+      "detail": "(912.5,-20) -> (1032.5,-80) cursor=grab"
     },
     {
       "check": "canvas-wheel-zoom-keeps-the-pointer-anchored",
       "ok": true,
-      "detail": "zoom 1.000 -> 1.396, world point (-9.0,740.0) -> (-9.0,740.0)"
+      "detail": "zoom 1.000 -> 1.396, world point (-832.5,760.0) -> (-832.5,760.0)"
     },
     {
       "check": "canvas-reset-frames-the-whole-wall",
       "ok": true,
-      "detail": "zoom=100% offset=(1,-36) fits=true"
+      "detail": "zoom=100% offset=(0,-33) fits=true"
     },
     {
       "check": "canvas-large-wall-is-a-centred-cluster",
       "ok": true,
-      "detail": "14 cards (seeded 14), overlaps=0, offset=(1,-33), ratio=1.45, zoom=64%, fits=true, behindDock=0, world=1668x1151"
+      "detail": "14 cards (seeded 14), overlaps=0, offset=(0,-33), ratio=1.51, zoom=64%, fits=true, behindDock=0, world=1661x1098"
     },
     {
       "check": "canvas-centrepiece-is-at-the-middle",
@@ -250,7 +250,7 @@
     {
       "check": "canvas-centrepiece-keeps-its-size-while-zooming",
       "ok": true,
-      "detail": "100%: zoom=64% worldScale=0.638 capture=508x48 input=426x26 | zoomed out: zoom=35% worldScale=0.35 capture=508x48 input=426x26 | zoomed in: zoom=125% worldScale=1.25 capture=508x48 input=426x26"
+      "detail": "100%: zoom=64% worldScale=0.641 capture=508x48 input=426x26 | zoomed out: zoom=35% worldScale=0.35 capture=508x48 input=426x26 | zoomed in: zoom=125% worldScale=1.25 capture=508x48 input=426x26"
     },
     {
       "check": "centre-capture-creates-a-note",
@@ -260,7 +260,7 @@
     {
       "check": "centre-capture-lands-visible-and-clear-of-the-field",
       "ok": true,
-      "detail": "onScreen=true inReserve=false distance=756px cardsOverField=0/15 zoom=0.64"
+      "detail": "onScreen=true inReserve=false distance=598px cardsOverField=0/15 zoom=0.64"
     },
     {
       "check": "no-card-covers-the-centrepiece",
