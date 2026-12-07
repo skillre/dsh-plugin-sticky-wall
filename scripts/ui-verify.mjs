@@ -878,6 +878,168 @@ try {
     detail: `layers=${afterDisconnect.layers} paths=${afterDisconnect.paths} focus=${afterDisconnect.focusTone}`,
   })
 
+  // 7c. Drag-to-connect: the same gesture that a user performs with the mouse,
+  // not a synthetic element.click(). Frame the wall first: a stored layout can
+  // leave a card off-screen after a reload, and a press at its coordinates would
+  // test nothing. Two cards exist at this point; drag from a visible card's edge
+  // handle onto the other and expect a curve.
+  await page.evaluate(`(() => {
+    [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === '重置视图')?.click();
+    return true;
+  })()`)
+  await page.wait(1000)
+  const dragLink = await page.evaluate(`(() => {
+    const cards = [...document.querySelectorAll('.skw-note')];
+    if (cards.length < 2) return null;
+    const inViewport = (point) => point.x > 4 && point.y > 4 && point.x < innerWidth - 4 && point.y < innerHeight - 4;
+    const centreOf = (element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    };
+    // The wall may hold a card outside the viewport after a reload; a press at
+    // its off-screen coordinates would test nothing. Pick a source whose handle
+    // is genuinely hit-testable, and a target whose centre is.
+    for (let sourceIndex = 0; sourceIndex < cards.length; sourceIndex += 1) {
+      const source = cards[sourceIndex];
+      const handle = source.querySelector('.skw-link-handle');
+      if (!handle) continue;
+      const from = centreOf(handle);
+      if (!inViewport(from)) continue;
+      const hit = document.elementFromPoint(from.x, from.y);
+      if (hit !== handle && !(hit !== null && handle.contains(hit))) continue;
+      for (const target of cards) {
+        if (target === source) continue;
+        const to = centreOf(target);
+        if (!inViewport(to)) continue;
+        const targetHit = document.elementFromPoint(to.x, to.y);
+        if (targetHit !== target && !(targetHit !== null && target.contains(targetHit))) continue;
+        return { from, to, paths: document.querySelectorAll('.skw-links .skw-link-line').length };
+      }
+    }
+    return null;
+  })()`)
+  let draggedLink = null
+  if (dragLink) {
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragLink.from.x, y: dragLink.from.y, button: 'none', buttons: 0 })
+    await page.wait(250)
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragLink.from.x, y: dragLink.from.y, button: 'left', buttons: 1, clickCount: 1 })
+    for (let step = 1; step <= 8; step += 1) {
+      const x = dragLink.from.x + ((dragLink.to.x - dragLink.from.x) * step) / 8
+      const y = dragLink.from.y + ((dragLink.to.y - dragLink.from.y) * step) / 8
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 })
+      await page.wait(40)
+    }
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragLink.to.x, y: dragLink.to.y, button: 'left', buttons: 0, clickCount: 1 })
+    await page.wait(1200)
+    draggedLink = await page.evaluate(`(() => ({
+      paths: document.querySelectorAll('.skw-links .skw-link-line').length,
+      picker: !!document.querySelector('.skw-picker'),
+      linking: document.querySelector('.skw-canvas')?.getAttribute('data-linking') ?? null,
+    }))()`)
+  }
+  record('handle-drag-creates-association', {
+    ok: dragLink !== null && draggedLink !== null && draggedLink.paths === dragLink.paths + 1 && draggedLink.picker === false,
+    detail: dragLink
+      ? `paths ${dragLink.paths} -> ${draggedLink?.paths} picker=${draggedLink?.picker} linking=${draggedLink?.linking}`
+      : 'not enough cards to drag between',
+  })
+
+  // 7d. Link mode: the whole card becomes the connector. Clear the edge the
+  // handle drag just made, arm the dock's link mode, then drag from the card
+  // BODY (not the handle) and expect a new relation plus the persistent hint.
+  await page.evaluate(`(() => {
+    document.querySelector('.skw-links .skw-link-hit')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return true;
+  })()`)
+  await page.wait(450)
+  await page.evaluate(`(() => { document.querySelector('.skw-dock-disconnect')?.click(); return true; })()`)
+  await page.wait(1000)
+  const modeArmed = await page.evaluate(`(() => {
+    const button = document.querySelector('.skw-dock-link');
+    button?.click();
+    return !!button;
+  })()`)
+  await page.wait(500)
+  const modeBefore = await page.evaluate(`(() => ({
+    mode: document.querySelector('.skw-canvas')?.getAttribute('data-link-mode') ?? null,
+    hint: !!document.querySelector('.skw-link-mode-hint'),
+    pressed: document.querySelector('.skw-dock-link')?.getAttribute('aria-pressed') ?? null,
+  }))()`)
+  const linkModeShot = await page.shot('sticky-wall-link-mode.png')
+  const modeDrag = await page.evaluate(`(() => {
+    const cards = [...document.querySelectorAll('.skw-note')];
+    if (cards.length < 2) return null;
+    const centre = document.querySelector('.skw-centre')?.getBoundingClientRect();
+    const dock = document.querySelector('.skw-dock')?.getBoundingClientRect();
+    const inViewport = (x, y) => x > 4 && y > 4 && x < innerWidth - 4 && y < innerHeight - 4;
+    const bodyPoint = (source) => {
+      const rect = source.getBoundingClientRect();
+      for (const fx of [0.35, 0.5, 0.65, 0.2, 0.8]) {
+        for (const fy of [0.55, 0.35, 0.72, 0.85]) {
+          const x = rect.x + rect.width * fx;
+          const y = rect.y + rect.height * fy;
+          if (!inViewport(x, y)) continue;
+          if (dock && y > dock.top - 10) continue;
+          if (centre && x > centre.left && x < centre.right && y > centre.top && y < centre.bottom) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (hit !== null && source.contains(hit) && (hit.closest('button') === null)) return { x, y };
+        }
+      }
+      return null;
+    };
+    for (const source of cards) {
+      const from = bodyPoint(source);
+      if (from === null) continue;
+      for (const target of cards) {
+        if (target === source) continue;
+        const rect = target.getBoundingClientRect();
+        const to = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        if (!inViewport(to.x, to.y)) continue;
+        const hit = document.elementFromPoint(to.x, to.y);
+        if (hit === target || (hit !== null && target.contains(hit))) return { from, to };
+      }
+    }
+    return null;
+  })()`)
+  let modeAfter = null
+  if (modeDrag) {
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: modeDrag.from.x, y: modeDrag.from.y, button: 'none', buttons: 0 })
+    await page.wait(200)
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: modeDrag.from.x, y: modeDrag.from.y, button: 'left', buttons: 1, clickCount: 1 })
+    for (let step = 1; step <= 8; step += 1) {
+      const x = modeDrag.from.x + ((modeDrag.to.x - modeDrag.from.x) * step) / 8
+      const y = modeDrag.from.y + ((modeDrag.to.y - modeDrag.from.y) * step) / 8
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 })
+      await page.wait(40)
+    }
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: modeDrag.to.x, y: modeDrag.to.y, button: 'left', buttons: 0, clickCount: 1 })
+    await page.wait(1200)
+    modeAfter = await page.evaluate(`(() => ({
+      paths: document.querySelectorAll('.skw-links .skw-link-line').length,
+      mode: document.querySelector('.skw-canvas')?.getAttribute('data-link-mode') ?? null,
+      hint: !!document.querySelector('.skw-link-mode-hint'),
+    }))()`)
+  }
+  record('link-mode-drags-from-a-card-body', {
+    ok: modeArmed && modeBefore.mode === 'true' && modeBefore.hint && modeBefore.pressed === 'true' &&
+      modeAfter !== null && modeAfter.paths === 1 && modeAfter.mode === 'true' && modeAfter.hint,
+    detail: `armed=${modeArmed} before=${JSON.stringify(modeBefore)} after=${JSON.stringify(modeAfter)} shot=${linkModeShot}`,
+  })
+  const modeExited = await page.evaluate(`(() => {
+    [...document.querySelectorAll('.skw-link-mode-hint button')].find((b) => (b.innerText || '').trim() === '退出')?.click();
+    return true;
+  })()`)
+  await page.wait(400)
+  const modeOff = await page.evaluate(`(() => ({
+    mode: document.querySelector('.skw-canvas')?.getAttribute('data-link-mode') ?? null,
+    hint: !!document.querySelector('.skw-link-mode-hint'),
+    pressed: document.querySelector('.skw-dock-link')?.getAttribute('aria-pressed') ?? null,
+  }))()`)
+  record('link-mode-exits-from-the-hint', {
+    ok: modeExited && modeOff.mode === null && modeOff.hint === false && modeOff.pressed === 'false',
+    detail: JSON.stringify(modeOff),
+  })
+
   // 8. Free canvas: cards are absolutely placed from the stored layout, a drag
   // writes a new placement through the Host, and "Tidy" repacks the wall.
   const canvas = await page.evaluate(`(() => {
@@ -997,44 +1159,45 @@ try {
   })()`)
   await page.wait(400)
   const dragStart = await page.evaluate(`(() => {
-    const card = [...document.querySelectorAll('.skw-note')].find((n) => n.innerText.includes('验证便签'));
-    if (!card) return null;
-    const rect = card.getBoundingClientRect();
-    // Press on the body, below the action row: a press that lands on one of the
-    // top-row buttons is stopped by stopPropagation and never starts a drag.
+    // Any card with a reachable body will do. The old version insisted on the
+    // card whose text happened to say "验证便签"; after a tidy that card can end
+    // up behind the screen-space centrepiece, where every candidate press point
+    // belongs to the overlay and no real mouse gesture can start. Walk the wall
+    // instead and drag whichever card is genuinely pressable.
     //
-    // The canvas is now full-height with a floating dock over its bottom edge, so
-    // the press point must also stay clear of the dock — a card near the bottom
-    // of the wall is legitimately underneath it.
+    // The canvas is full-height with a floating dock over its bottom edge, so a
+    // point near the bottom is skipped too — a card there is legitimately under
+    // the dock.
     const dock = document.querySelector('.skw-dock')?.getBoundingClientRect();
     const ceiling = dock ? dock.top - 12 : Number.POSITIVE_INFINITY;
-    // The capture field is a screen-space overlay with its own pointer handling,
-    // so a press that lands on it never reaches the card underneath. Probe several
-    // points inside the card and take the first one that is genuinely the card.
     const centre = document.querySelector('.skw-centre')?.getBoundingClientRect();
-    const probes = [];
-    for (const fx of [0.5, 0.3, 0.7, 0.5, 0.25, 0.75]) {
-      for (const fy of [0.62, 0.45, 0.78, 0.3, 0.85]) {
-        probes.push({ x: rect.x + rect.width * fx, y: rect.y + rect.height * fy });
+    for (const card of document.querySelectorAll('.skw-note')) {
+      const rect = card.getBoundingClientRect();
+      const probes = [];
+      for (const fx of [0.5, 0.3, 0.7, 0.25, 0.75]) {
+        for (const fy of [0.62, 0.45, 0.78, 0.3, 0.85]) {
+          probes.push({ x: rect.x + rect.width * fx, y: rect.y + rect.height * fy });
+        }
+      }
+      for (const probe of probes) {
+        if (probe.x < 4 || probe.y < 4 || probe.x > innerWidth - 4 || probe.y > innerHeight - 4) continue;
+        if (probe.y > ceiling) continue;
+        if (centre && probe.x > centre.left && probe.x < centre.right && probe.y > centre.top && probe.y < centre.bottom) continue;
+        const hit = document.elementFromPoint(probe.x, probe.y);
+        if (hit === card || (hit !== null && card.contains(hit))) {
+          return {
+            x: probe.x,
+            y: probe.y,
+            hitIsCard: true,
+            hitClass: null,
+            noteId: card.getAttribute('data-note-id'),
+            left: card.style.left,
+            top: card.style.top,
+          };
+        }
       }
     }
-    let chosen = null;
-    let lastHit = null;
-    for (const probe of probes) {
-      if (probe.y > ceiling) continue;
-      if (centre && probe.x > centre.left && probe.x < centre.right && probe.y > centre.top && probe.y < centre.bottom) continue;
-      const hit = document.elementFromPoint(probe.x, probe.y);
-      lastHit = hit;
-      if (hit === card || (hit !== null && card.contains(hit))) { chosen = probe; break; }
-    }
-    return {
-      x: chosen ? chosen.x : rect.x + rect.width / 2,
-      y: chosen ? chosen.y : rect.y + rect.height * 0.62,
-      hitIsCard: chosen !== null,
-      hitClass: chosen === null && lastHit ? String(lastHit.className).slice(0, 40) : null,
-      left: card.style.left,
-      top: card.style.top,
-    };
+    return { x: 0, y: 0, hitIsCard: false, hitClass: 'no reachable card', noteId: null, left: null, top: null };
   })()`)
   if (dragStart === null) throw new Error('the canvas card is missing for the drag check')
   if (!dragStart.hitIsCard) throw new Error(`the drag press would land on ${dragStart.hitClass}, not the card: ${JSON.stringify(dragStart)}`)
@@ -1053,7 +1216,7 @@ try {
   await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragTo.x, y: dragTo.y, button: 'left', buttons: 0, clickCount: 1 })
   await page.wait(1600)
   const afterDrag = await page.evaluate(`(() => {
-    const card = [...document.querySelectorAll('.skw-note')].find((n) => n.innerText.includes('验证便签'));
+    const card = document.querySelector(${JSON.stringify('[data-note-id="' + dragStart.noteId + '"]')});
     return { left: card ? card.style.left : null, top: card ? card.style.top : null, transform: card ? card.style.transform : null };
   })()`)
   record('canvas-drag-persists-placement', {

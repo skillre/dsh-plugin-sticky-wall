@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-07T14:39:08.677Z",
+  "capturedAt": "2026-12-07T15:18:00.247Z",
   "viewport": "1440x900@2x",
   "locale": "zh",
   "screenshots": [
@@ -15,7 +15,7 @@
     {
       "check": "shell-overlays-dismissed",
       "ok": true,
-      "detail": "3 overlay control(s) used"
+      "detail": "1 overlay control(s) used"
     },
     {
       "check": "sidebar-entry-present",
@@ -25,7 +25,7 @@
     {
       "check": "sidebar-click-attempts",
       "ok": true,
-      "detail": "[{\"attempt\":0,\"hitIsEntry\":true,\"dialogs\":0,\"scrim\":0,\"mounted\":true,\"current\":\"便签墙\"}]"
+      "detail": "[{\"attempt\":0,\"hitIsEntry\":false,\"dialogs\":1,\"scrim\":1,\"mounted\":false,\"current\":\"\"},{\"attempt\":1,\"hitIsEntry\":true,\"dialogs\":0,\"scrim\":0,\"mounted\":true,\"current\":\"便签墙\"}]"
     },
     {
       "check": "sidebar-entry-selects-panel",
@@ -178,9 +178,24 @@
       "detail": "layers=0 paths=0 focus=0"
     },
     {
+      "check": "handle-drag-creates-association",
+      "ok": true,
+      "detail": "paths 0 -> 1 picker=false linking=null"
+    },
+    {
+      "check": "link-mode-drags-from-a-card-body",
+      "ok": true,
+      "detail": "armed=true before={\"mode\":\"true\",\"hint\":true,\"pressed\":\"true\"} after={\"paths\":1,\"mode\":\"true\",\"hint\":true} shot=docs/evidence/sticky-wall-link-mode.png"
+    },
+    {
+      "check": "link-mode-exits-from-the-hint",
+      "ok": true,
+      "detail": "{\"mode\":null,\"hint\":false,\"pressed\":\"false\"}"
+    },
+    {
       "check": "canvas-positions-cards-absolutely",
       "ok": true,
-      "detail": "left=-210.9px top=-33.2px transform=rotate(0.8deg) id=b32a4e6f-21b8-4931-b634-b87464a976c4"
+      "detail": "left=178.2px top=206.8px transform=rotate(-0.5deg) id=afa28cc9-3932-45a3-a480-8ec29e07b397"
     },
     {
       "check": "canvas-tidy-repacks-the-wall",
@@ -195,42 +210,42 @@
     {
       "check": "canvas-camera-frames-the-wall-centre",
       "ok": true,
-      "detail": "offset=(0,-33)px inside=true transform=translate3d(912.5px, -20px, 0px) scale(1)"
+      "detail": "offset=(0,-32)px inside=true transform=translate3d(103.5px, 825.5px, 0px) scale(1)"
     },
     {
       "check": "canvas-camera-is-a-transform-not-scroll",
       "ok": true,
-      "detail": "transform=translate3d(912.5px, -20px, 0px) scale(1) overflow=hidden scroll=0"
+      "detail": "transform=translate3d(103.5px, 825.5px, 0px) scale(1) overflow=hidden scroll=0"
     },
     {
       "check": "canvas-drag-persists-placement",
       "ok": true,
-      "detail": "-830.2px,286.1px -> -734.2px,32.5px"
+      "detail": "121.5px,-641.3px -> 217.5px,-812.5px"
     },
     {
       "check": "canvas-drag-keeps-rotation",
       "ok": true,
-      "detail": "rotate(0.8deg)"
+      "detail": "rotate(-0.5deg)"
     },
     {
       "check": "canvas-drag-on-paper-pans-the-camera",
       "ok": true,
-      "detail": "(912.5,-20) -> (1032.5,-80) cursor=grab"
+      "detail": "(103.5,825.5) -> (223.5,765.5) cursor=grab"
     },
     {
       "check": "canvas-wheel-zoom-keeps-the-pointer-anchored",
       "ok": true,
-      "detail": "zoom 1.000 -> 1.396, world point (-832.5,760.0) -> (-832.5,760.0)"
+      "detail": "zoom 1.000 -> 1.396, world point (-23.5,-85.5) -> (-23.5,-85.5)"
     },
     {
       "check": "canvas-reset-frames-the-whole-wall",
       "ok": true,
-      "detail": "zoom=100% offset=(0,-33) fits=true"
+      "detail": "zoom=100% offset=(0,-32) fits=true"
     },
     {
       "check": "canvas-large-wall-is-a-centred-cluster",
       "ok": true,
-      "detail": "14 cards (seeded 14), overlaps=0, offset=(0,-33), ratio=1.51, zoom=64%, fits=true, behindDock=0, world=1661x1098"
+      "detail": "14 cards (seeded 14), overlaps=0, offset=(1,-33), ratio=1.45, zoom=64%, fits=true, behindDock=0, world=1666x1151"
     },
     {
       "check": "canvas-centrepiece-is-at-the-middle",
@@ -250,7 +265,7 @@
     {
       "check": "canvas-centrepiece-keeps-its-size-while-zooming",
       "ok": true,
-      "detail": "100%: zoom=64% worldScale=0.641 capture=508x48 input=426x26 | zoomed out: zoom=35% worldScale=0.35 capture=508x48 input=426x26 | zoomed in: zoom=125% worldScale=1.25 capture=508x48 input=426x26"
+      "detail": "100%: zoom=64% worldScale=0.639 capture=508x48 input=426x26 | zoomed out: zoom=35% worldScale=0.35 capture=508x48 input=426x26 | zoomed in: zoom=125% worldScale=1.25 capture=508x48 input=426x26"
     },
     {
       "check": "centre-capture-creates-a-note",
@@ -260,7 +275,7 @@
     {
       "check": "centre-capture-lands-visible-and-clear-of-the-field",
       "ok": true,
-      "detail": "onScreen=true inReserve=false distance=598px cardsOverField=0/15 zoom=0.64"
+      "detail": "onScreen=true inReserve=false distance=732px cardsOverField=0/15 zoom=0.64"
     },
     {
       "check": "no-card-covers-the-centrepiece",

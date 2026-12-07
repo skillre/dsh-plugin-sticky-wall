@@ -771,17 +771,48 @@ body[data-ds-dark-theme] .skw-note[data-color="orange"] {
   width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
   padding: 0; border: 1px solid transparent; border-radius: 50%;
   background: color-mix(in srgb, var(--skw-note-bg) 82%, transparent);
-  color: var(--skw-note-ink); opacity: 0; cursor: grab; z-index: 2;
+  color: var(--skw-note-ink); opacity: .32; cursor: grab; z-index: 2;
   transition: opacity .15s ease, background .15s ease;
   touch-action: none;
 }
 .skw-note:hover .skw-link-handle,
-.skw-note:focus-within .skw-link-handle { opacity: .9; }
+.skw-note:focus-within .skw-link-handle { opacity: 1; }
 .skw-link-handle:hover { background: var(--skw-note-bg); }
 .skw-link-handle:focus-visible { opacity: 1; outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 @media (hover: none) { .skw-link-handle { opacity: .75; } }
 .skw-canvas[data-linking="true"] { cursor: crosshair; }
 .skw-canvas[data-linking="true"] .skw-note { cursor: crosshair; }
+/* Link mode: the whole card is the connector, so the whole card gets the
+   crosshair and the handle is always readable. Without the mode the handle is
+   faint but present — hiding it completely made the drag gesture undiscoverable. */
+.skw-canvas[data-link-mode="true"] { cursor: crosshair; }
+.skw-canvas[data-link-mode="true"] .skw-note { cursor: crosshair; }
+.skw-canvas[data-link-mode="true"] .skw-link-handle { opacity: 1; }
+.skw-dock-link[data-on="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+/* The mode's instruction sits above the dock, out of the cards' way, and is a
+   status rather than a dialog: it never takes focus. Its Exit button does. */
+.skw-link-mode-hint {
+  position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 15;
+  display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px);
+  padding: 5px 6px 5px 12px; border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 94%, transparent);
+  backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 10px 30px -8px var(--dsw-alias-bg-mask-2);
+  color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px;
+  white-space: nowrap; pointer-events: none;
+}
+.skw-link-mode-hint span { overflow: hidden; text-overflow: ellipsis; }
+.skw-link-mode-hint button {
+  flex: none; height: 22px; padding: 0 9px; border: 1px solid transparent;
+  border-radius: 999px; background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary); font-size: 12px; cursor: pointer;
+  pointer-events: auto;
+}
+.skw-link-mode-hint button:hover { color: var(--dsw-alias-label-primary); }
+.skw-link-mode-hint button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .skw-canvas .skw-note[data-link-target="true"] {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 2px;

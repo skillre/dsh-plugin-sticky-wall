@@ -905,6 +905,13 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   /** The note whose "Link to…" picker is open, if any. */
   const [linkPicker, setLinkPicker] = useState<Note | null>(null)
   /**
+   * Connection mode: while on, a drag that starts anywhere on a card draws a
+   * relation instead of moving the card. The handle and Shift+drag stay
+   * available without the mode, but a 22px target is easy to miss; this makes
+   * the gesture usable from the card body and gives the wall a visible hint.
+   */
+  const [linkMode, setLinkMode] = useState(false)
+  /**
    * The wall's real composition, as counted by the Host.
    *
    * Kept as its own state rather than derived from `notes`: `notes` holds what
@@ -1064,7 +1071,9 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   const ignoreCanvasClick = useRef(false)
   /** A handle drag is not a handle click; the trailing click must not open the picker. */
   const ignoreHandleClick = useRef(false)
-  /** The live association drag (handle or Shift+drag). */
+  /** Mirrors `linkMode` for the window-level key handler and card actions. */
+  const linkModeRef = useRef(false)
+  /** The live association drag (handle, Shift+drag, or a drag in link mode). */
   const linkDrag = useRef<{
     pointerId: number
     fromId: string
@@ -1096,6 +1105,14 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   live.current.mutate = (run) => { void mutate(run) }
 
   const activeLocale = locale.getSnapshot().active
+  // A mode belongs to the canvas; leaving it (grid/list) drops the mode so a
+  // later return does not silently turn every card drag into a relation drag.
+  linkModeRef.current = linkMode && view === 'canvas'
+  // Leaving the canvas drops the mode explicitly; otherwise returning to it
+  // would silently reactivate a mode the user had forgotten about.
+  useEffect(() => {
+    if (view !== 'canvas' && linkMode) setLinkMode(false)
+  }, [view, linkMode])
 
   // Mirror the sheet's presence into a ref every render: a mutation's failure
   // handler runs from a promise callback, where the React state it captured is
@@ -2360,8 +2377,9 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   function startDrag(note: Note, event: React.PointerEvent<HTMLElement>): void {
     if (event.button !== 0 || event.isPrimary === false) return
     // Shift turns the card itself into the relation handle: the shortcut for
-    // people who do not want to find the small dot.
-    if (event.shiftKey) {
+    // people who do not want to find the small dot. Link mode does the same for
+    // every press, because in that mode the whole card is the connector.
+    if (event.shiftKey || linkModeRef.current) {
       startLinkDrag(note, event)
       return
     }
@@ -2741,13 +2759,17 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       live.current.mutate(async () => { await api.move(current.id, layout, life.current.signal) })
     }
 
-    // Escape abandons a relation drag, matching the rest of the canvas.
+    // Escape abandons a relation drag, matching the rest of the canvas; with no
+    // drag in flight it leaves link mode. A sheet owns Escape while one is open.
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       const linking = linkDrag.current
-      if (linking === null) return
-      linkDrag.current = null
-      endLinkDrag(linking)
+      if (linking !== null) {
+        linkDrag.current = null
+        endLinkDrag(linking)
+        return
+      }
+      if (linkModeRef.current && document.querySelector('.skw-sheet') === null) setLinkMode(false)
     }
     window.addEventListener('keydown', onKeyDown)
 
@@ -2837,6 +2859,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
             ref={bindViewport}
             className="skw-canvas"
             data-zoomed={zoom !== 1}
+            data-link-mode={linkMode ? 'true' : undefined}
             onPointerDown={startPan}
             onClick={(event) => {
               if (ignoreCanvasClick.current) return
@@ -2933,6 +2956,12 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
                 </button>
               </form>
             </div>
+            {linkMode && (
+              <div className="skw-link-mode-hint" role="status" onPointerDown={(event) => event.stopPropagation()}>
+                <span>{t('linkModeHint')}</span>
+                <button type="button" onClick={() => setLinkMode(false)}>{t('linkModeExit')}</button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -3028,6 +3057,16 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
                 </svg>
               </button>
             </div>
+            <span className="skw-dock-divider" aria-hidden="true" />
+            <button className="skw-camera-btn skw-dock-link" type="button" data-on={linkMode}
+              aria-label={t('linkMode')} title={t('linkMode')} aria-pressed={linkMode}
+              onClick={() => setLinkMode((value) => !value)}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="6.5" cy="12" r="2.8" stroke="currentColor" strokeWidth="1.7" />
+                <circle cx="17.5" cy="12" r="2.8" stroke="currentColor" strokeWidth="1.7" />
+                <path d="M9.3 12h5.4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+            </button>
           </>
         )}
 

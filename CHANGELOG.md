@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.14.0
+
+### Minor Changes
+
+- Add a **Link mode** that makes the whole card a connector, so relations can be drawn with the mouse from anywhere on a note instead of only from the small edge handle.
+
+  **Why.** 0.12.0 already supported dragging the edge handle (and `Shift` + dragging a card) onto another note, but the handle was a 22 px target that only appeared on hover. In a wall of cards it read as decoration, and the only obvious way to make a relation was the searchable picker. The gesture people naturally try — take a note and drag a line to another note — moved the card instead. The feature existed; it was not discoverable.
+
+  **What changed.** The canvas dock gains a **Link mode** toggle (chain icon, next to Tidy). While it is on, a press that starts anywhere on a card draws a relation rather than moving the card; the whole card gets a crosshair and the edge handle stays fully visible. The in-flight rubber band, target ring and drop behaviour are the same pointer loop 0.12 already used, so a link-mode drag writes no React state per frame. A hint above the dock explains the gesture and offers **Exit**; `Esc` also leaves the mode, but only when no sheet owns the key. Leaving the canvas for grid/list drops the mode, so returning later never silently turns every card drag into a relation. The edge handle is now faintly visible at rest (`opacity .32`) and full on hover/focus, instead of fully hidden, so the shortcut is findable without entering the mode.
+
+  **Compatibility.** No data, schema, protocol or Host change: `links.json` is exactly the 0.13 format and the mode is pure client interaction. The handle drag, `Shift` + drag, picker, `L` shortcut, edge selection and `Delete` all keep working; link mode is additive. README (both languages), the design document and the real-browser verification were updated.
+
+# Changelog
+
 ## 0.13.0
 
 ### Minor Changes

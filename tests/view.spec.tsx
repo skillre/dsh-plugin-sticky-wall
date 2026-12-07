@@ -2521,4 +2521,56 @@ describe('creating and removing relations', () => {
       })
     }
   })
+
+  it('draws a relation from a card body in link mode', async () => {
+    const [first, second, third] = threeNotes()
+    const { api } = await renderWall([first, second, third])
+    fireEvent.click(screen.getByRole('button', { name: copy('linkMode') }))
+    await waitFor(() => expect(document.querySelector('.skw-canvas')?.getAttribute('data-link-mode')).toBe('true'))
+    expect(document.querySelector('.skw-link-mode-hint')).not.toBeNull()
+
+    const target = card(second.id)
+    const original = document.elementFromPoint
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      writable: true,
+      value: () => target,
+    })
+    const pointer = (type: string, x: number, y: number): Event => {
+      const event = new Event(type, { bubbles: true })
+      Object.assign(event, { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y })
+      return event
+    }
+    try {
+      act(() => { card(first.id).dispatchEvent(pointer('pointerdown', 100, 100)) })
+      await waitFor(() => expect(document.querySelector('.skw-canvas')?.getAttribute('data-linking')).toBe('true'))
+      act(() => { window.dispatchEvent(pointer('pointermove', 500, 200)) })
+      act(() => { window.dispatchEvent(pointer('pointerup', 500, 200)) })
+
+      await waitFor(() => expect(api.calls).toContain('link'))
+      await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+      expect(document.querySelectorAll('.skw-links .skw-link-line')).toHaveLength(1)
+      // The gesture was a relation, not a card move.
+      expect(card(first.id).hasAttribute('data-dragging')).toBe(false)
+      expect(document.querySelector('.skw-picker')).toBeNull()
+      // The mode stays armed for the next relation.
+      expect(document.querySelector('.skw-canvas')?.getAttribute('data-link-mode')).toBe('true')
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        writable: true,
+        value: original,
+      })
+    }
+  })
+
+  it('leaves link mode with Escape', async () => {
+    const [first, second, third] = threeNotes()
+    await renderWall([first, second, third])
+    fireEvent.click(screen.getByRole('button', { name: copy('linkMode') }))
+    await waitFor(() => expect(document.querySelector('.skw-link-mode-hint')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(document.querySelector('.skw-canvas')?.getAttribute('data-link-mode')).toBeNull())
+    expect(document.querySelector('.skw-link-mode-hint')).toBeNull()
+  })
 })
