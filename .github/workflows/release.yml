@@ -110,9 +110,18 @@ jobs:
     # unattended; it is kept because npm publication is irreversible.
     environment: npm-publish
     permissions:
+      # `contents: read` is for the checkout below; the publish step itself needs
+      # only the OIDC token.
+      contents: read
       id-token: write
 
     steps:
+      # The skip-if-already-published step reads package.json, and the artifact
+      # download alone leaves a workspace with no repository in it. Without this
+      # checkout the publish job died on `ENOENT: package.json`.
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Set up Node.js for npm OIDC
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
