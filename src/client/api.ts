@@ -28,12 +28,14 @@ export class ActionError extends Error {
 export interface ClientApi {
   list(includeArchived: boolean, sort: 'pinned' | 'created' | 'updated', signal?: AbortSignal): Promise<WallSnapshot>
   /**
-   * Read the Host's change counter without paying for the whole wall.
+   * Read the Host's directory fingerprint without paying for the whole wall.
    *
    * The panel refreshes on focus, on becoming visible, and on a slow interval.
    * A refresh that pulled every note body each time would dominate the channel
-   * for a wall nobody has touched, so the poll asks for the counter alone and
-   * only refetches when it differs from the revision the Client already holds.
+   * for a wall nobody has touched, so the poll asks for the fingerprint alone
+   * and only refetches when it differs from the revision the Client already
+   * holds. The fingerprint is derived from the note files themselves, so a note
+   * edited on disk outside the plugin also changes it.
    */
   revision(signal?: AbortSignal): Promise<number>
   create(input: NoteInput, signal?: AbortSignal, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note>

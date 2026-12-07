@@ -246,13 +246,16 @@ export interface WallSnapshot {
      */
     counts: WallCounts;
     /**
-     * Monotonic change counter.
+     * Fingerprint of the notes directory, read from disk.
      *
-     * The Client cannot be pushed to (the Connection envelope has no
-     * server-initiated variant), so it polls. This is what makes a poll cheap and
-     * SAFE: an unchanged revision means the caller must not touch component state
-     * at all, which is what stops a background refresh from interrupting someone
-     * mid-composition in the editor.
+     * Not a write counter: it is derived from each note file's name, size and
+     * timestamps, so an edit made OUTSIDE the plugin — by an editor, a file tool
+     * or another DSH window — changes it too, and the Client reloads instead of
+     * serving a stale wall. The Client cannot be pushed to (the Connection
+     * envelope has no server-initiated variant), so it polls. This is what makes
+     * a poll cheap and SAFE: an unchanged revision means the caller must not touch
+     * component state at all, which is what stops a background refresh from
+     * interrupting someone mid-composition in the editor.
      */
     revision: number;
     /** Absolute directory the notes live in, so the UI can reveal/copy it. */
@@ -280,8 +283,9 @@ export type WallRequest = {
  *
  * The wall refreshes while visible, and a refresh that re-sends every note
  * body just to learn that nothing changed would dominate the channel. This
- * action returns the revision and the note count only; the Client refetches
- * the wall solely when the number it gets back differs from what it holds.
+ * action stats the notes directory and returns its fingerprint only; the
+ * Client refetches the wall solely when the number it gets back differs from
+ * what it holds.
  */
  | {
     action: 'revision';

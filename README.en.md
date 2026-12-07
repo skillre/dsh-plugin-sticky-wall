@@ -37,13 +37,14 @@ Non-goals: task management (no scheduling, assignment or reminders), collaborati
 - **A real body editor** — a plain textarea plus a Markdown insert toolbar (h1–h3, quote, rule, code block, bullet/ordered/to-do lists, table, bold/italic/strikethrough/inline code/link, insert timestamp). The textarea takes all the height the sheet leaves it and scrolls inside when the text outgrows it, so a bigger sheet shows more of the note; `Tab` / `Shift + Tab` indents whole lines, and Enter continues a list (an empty item ends it). While a Chinese/Japanese IME composition is open every shortcut goes inert and neither the selection nor the caret is touched, so typing never loses characters.
 - **Saves you can trust** — a failed save shows its error **inside** the editor sheet instead of behind it; an action pressed while another write is in flight is queued rather than silently dropped; leaving with an unsaved draft asks "discard the unsaved content?" first.
 - **Refreshes in the foreground** — the wall re-reads on window focus, on tab visibility, and on a slow poll (and does no work when the revision is unchanged), so a note changed in another window or by the agent shows up on its own.
+- **The disk is the only source of truth** — the Host no longer loads the whole wall into an in-memory cache at startup: every read (list, single note, counts, the poll) goes straight to the `.md` files. A title or body edited in an editor or by the agent's file tools therefore shows up on the next poll without restarting DSH, and the Host process does not pin every note body for hundreds of notes.
 - **Model-visible** — optionally registers a `sticky_wall` tool, so "note that …" creates a real note; `list` scans notes, `read` returns one note's **full text and file path**, `create`/`update` write attributes or text, `move` places a card, `archive`/`delete` change state in batches, and `arrange` tidies the wall. An agent may also edit the backing `.md` with its file tools.
 
 ## Data and permissions
 
 | Item | Detail |
 |---|---|
-| Data owner | Host. Notes and canvas placement are written to **real files**: one `.md` per note under `$DSH_HOME/sticky-notes/`, named after the note id (`<id>.md`, a UUID — except the seeded welcome note, whose id is literally `welcome`). A YAML frontmatter block at the top carries the attributes; everything after it is the body. |
+| Data owner | Host. Notes and canvas placement are written to **real files**: one `.md` per note under `$DSH_HOME/sticky-notes/`, named after the note id (`<id>.md`, a UUID — the seeded welcome note gets a random UUID too and never claims `welcome`). A YAML frontmatter block at the top carries the attributes; everything after it is the body. |
 | Data location | Follows `DSH_HOME` by default (falling back to `~/.dsh/sticky-notes`), overridable with `notesDir` as an absolute path or `~/…`. Notes span workspaces — they are personal data on this machine, not part of any project directory. |
 | Network | No external requests. Browser ↔ Host uses the local DSH `/api` channel only. |
 | Filesystem | Only the notes directory itself. A write goes to a sibling temp file and is then `rename`d over the target, so a note is either the old file or the new one — never half-written. |
@@ -54,7 +55,7 @@ Non-goals: task management (no scheduling, assignment or reminders), collaborati
 
 ### Where the files live
 
-By default that is `$DSH_HOME/sticky-notes/` (`~/.dsh/sticky-notes/` when DSH sets no `DSH_HOME`), and `notesDir` can move it anywhere. Inside, it is one `.md` per note: plain Markdown that any editor can open, that `grep` can search, and that you can put in Git or a backup. The frontmatter block at the top holds the attributes; the rest is the body. After another tool edits a file, the wall picks the change up on window focus or the slow poll. A mangled frontmatter block never drops a note — see [Known limitations](#known-limitations).
+By default that is `$DSH_HOME/sticky-notes/` (`~/.dsh/sticky-notes/` when DSH sets no `DSH_HOME`), and `notesDir` can move it anywhere. Inside, it is one `.md` per note: plain Markdown that any editor can open, that `grep` can search, and that you can put in Git or a backup. The frontmatter block at the top holds the attributes; the rest is the body. After another tool edits a file, the wall picks the change up on window focus or the slow poll; the plugin keeps no cache of note content, so the next read is the file itself. A mangled frontmatter block never drops a note — see [Known limitations](#known-limitations).
 
 ### Upgrading from 0.7
 
@@ -85,7 +86,7 @@ Override by row id in the profile's `cordis.patch.yml` (a patch replaces the who
 | `enableAgentTool` | `true` | Whether to register the model-facing `sticky_wall` tool. |
 | `seedWelcomeNote` | `true` | Whether a brand-new empty wall gets one welcome note explaining the shortcuts. |
 
-Pointing `notesDir` elsewhere means the plugin reads and writes only that directory and never touches the old one on its own. **Do not aim two running DSH instances at the same notes directory**: each Host loads the notes into memory at start and treats that as the authoritative cache, so two processes write whole files over each other instead of merging. To share one set of notes, export/import them or sync through Git.
+Pointing `notesDir` elsewhere means the plugin reads and writes only that directory and never touches the old one on its own. **Do not aim two running DSH instances at the same notes directory**: every read comes straight from disk, so an external edit is never hidden by a stale cache, but the two processes still rewrite whole note files (last writer wins per note, no merging). To share one set of notes, export/import them or sync through Git.
 
 ## Install
 

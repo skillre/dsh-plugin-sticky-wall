@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+### Patch Changes
+
+- Read the note wall from disk on every request instead of loading the whole directory into an in-memory cache at startup.
+  
+  **Why.** `open()` used to read every `.md` once and treat that map as the authoritative copy: the directory was never re-read, there was no file watcher, and `revision` was a counter bumped only by this plugin's own writes. A note edited behind the plugin's back — in an editor, by the agent's file tools, by another window — stayed invisible until DSH restarted, and the next write through the store could put the stale title/body straight back over the file. The same design also pinned every note body in the Host process for the plugin's lifetime.
+  
+  **What changed.** There is no note cache any more. Every read (the wall snapshot, one note, the counts, the poll) goes to the real files, so an external edit is visible on the next read and a write applies over the file as it is now instead of over a copy from startup. Reads keep nothing: hundreds of notes no longer hold their bodies in memory between requests, and the poll only `stat`s the directory. `revision` is now a fingerprint of the notes directory (each file's name, size, mtime, ctime and inode), so an edit made outside the plugin changes it and the wall reloads — the client side still only compares "same or not".
+  
+  **Trade-offs.** A full read parses every note file, so a wall read is now bounded by the files on disk rather than by memory; mutations that need the current wall (create's cap and free-spot search, restore, tidy, clear-archive) read it once. Multi-note operations (tidy, a batch archive, clear-archive) re-read each file immediately before writing or deleting it, so an external edit that lands mid-operation is preserved instead of being reverted by a whole-file write. A symlink is not treated a note: the directory scan lists regular files only, and the single-note read/delete/duplicate paths now agree. Cross-process writes are still last-writer-wins per note — the README warning stands, with the cache rationale replaced by whole-file rewrites.
+  
+  The Host-side `StickyWallStore` reads are now async (`list`, `read`, `counts`, `summary`, `revision`, plus a new `snapshot()`) and the transport's `WallActions` exposes `snapshot()`/`revisionOf()` instead of `list()`/`counts()`/`revisionOf()`. A caller that only uses the RPC or the agent tool needs no change.
+
 ## 0.9.11
 
 ### Patch Changes

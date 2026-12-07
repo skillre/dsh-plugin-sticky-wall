@@ -13,7 +13,7 @@
  */
 
 import { z } from 'zod'
-import { WallError } from './store.js'
+import { WallError, type StoreSnapshot } from './store.js'
 import {
   COLORS,
   ENDPOINT,
@@ -49,17 +49,23 @@ export interface HostConnection {
 
 /** The store operations the route dispatches onto. */
 export interface WallActions {
-  list(includeArchived?: boolean, sort?: NoteSort): Note[]
   /**
-   * The wall's real composition, counted over every stored note.
+   * The notes the caller asked for, the wall's real composition and the
+   * directory fingerprint they were read at.
    *
-   * Separate from {@link WallActions.list} on purpose: `list` returns only what
-   * the caller asked for, so a count derived from it describes the request
-   * rather than the wall.
+   * One call, not three, because every read now goes to disk: splitting this
+   * into `list()` + `counts()` + `revision()` would read and parse every note
+   * file once per number. `counts` is still counted over EVERY stored note, so
+   * a count taken from the filtered `notes` array is never substituted.
    */
-  counts(): { total: number; live: number; archived: number }
-  /** The Host's current change counter, for the Client's cheap poll. */
-  revisionOf(): number
+  snapshot(includeArchived?: boolean, sort?: NoteSort): Promise<StoreSnapshot>
+  /**
+   * The Host's directory fingerprint, for the Client's cheap poll.
+   *
+   * Async because it stats the real directory: an edit made outside the store
+   * (by an editor, a file tool or another window) must change this number.
+   */
+  revisionOf(): Promise<number>
   /** Absolute directory the notes live in. */
   readonly notesDir: string
   create(input: NoteInput, id?: string, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note>
@@ -192,19 +198,20 @@ function correlation(body: unknown): string {
 /** Dispatch one validated request onto the store. */
 async function dispatch(actions: WallActions, request: WallRequest): Promise<unknown> {
   switch (request.action) {
-    case 'list':
+    case 'list': {
+      // One disk pass gives the notes, the whole-wall counts and the revision
+      // they belong to; the Client stores all three from one response.
+      const snapshot = await actions.snapshot(request.includeArchived, request.sort)
       return {
-        notes: actions.list(request.includeArchived, request.sort),
-        // Counted by the Host over EVERY note, never derived from the filtered
-        // array above: the default request omits archived notes, so a count
-        // taken from `notes` would always report zero archived.
-        counts: actions.counts(),
-        revision: actions.revisionOf(),
+        notes: snapshot.notes,
+        counts: snapshot.counts,
+        revision: snapshot.revision,
         notesDir: actions.notesDir,
         domain: { name: 'sticky-wall', version: 2 },
       }
+    }
     case 'revision':
-      return { revision: actions.revisionOf() }
+      return { revision: await actions.revisionOf() }
     case 'create':
       return { action: 'create', changed: [await actions.create(request.note, undefined, { centreReserve: request.centreReserve })], removed: [] } satisfies MutationResult
     case 'update':

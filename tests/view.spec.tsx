@@ -113,7 +113,9 @@ function snapshot(notes: Note[]): WallSnapshot {
   return {
     notes,
     counts: { total: notes.length, live: notes.length - archived, archived },
-    revision: 0,
+    // A real fingerprint is never 0 (the Host folds 0 to 1), so the tests use a
+    // positive value: the `snapshot.revision > 0` bookkeeping must be exercised.
+    revision: 1,
     notesDir: '/tmp/notes',
     domain: { name: 'sticky-wall', version: 2 },
   }
@@ -147,9 +149,9 @@ function makeApi(overrides: ApiOverrides = {}): ClientApi & { calls: string[]; a
       const raw = overrides.list ? await overrides.list(includeArchived, sort) : [makeNote()]
       return Array.isArray(raw) ? snapshot(raw) : raw
     },
-    async revision() {
-      // A counter that never moves: the background refresh must stay quiet.
-      return 0
+    async revision(signal) {
+      // A fingerprint that never moves: the background refresh must stay quiet.
+      return overrides.revision ? overrides.revision(signal) : 1
     },
     async create(input, signal, options) {
       calls.push('create')
@@ -269,6 +271,52 @@ describe('wall page', () => {
     fireEvent.click(card.querySelector('button[aria-label="' + copy('pin') + '"]')!)
     await waitFor(() => expect(api.calls.filter((call) => call.startsWith('list:')).length).toBeGreaterThan(before))
     await waitFor(() => expect(document.querySelector('.skw-error')).not.toBeNull())
+  })
+
+  it('refetches when the Host fingerprint changes and retries a failed background reload', async () => {
+    // The Host's revision is a fingerprint of the notes directory, so a note
+    // edited on disk outside the plugin changes it. That poll is the ONLY path by
+    // which such an edit reaches the wall, so two things must hold: a changed
+    // fingerprint triggers a refetch, and a FAILED refetch must not consume the
+    // new fingerprint — otherwise the next poll sees "unchanged" and the edit
+    // stays invisible until something else moves.
+    let notes = [makeNote({ id: 'old', body: 'old text' })]
+    let revision = 1
+    let failNextList = false
+    const api = makeApi({
+      list: async () => {
+        if (failNextList) {
+          failNextList = false
+          throw new Error('temporary read failure')
+        }
+        return {
+          notes,
+          counts: { total: notes.length, live: notes.length, archived: 0 },
+          revision,
+          notesDir: '/tmp/notes',
+          domain: { name: 'sticky-wall', version: 2 },
+        }
+      },
+      revision: async () => revision,
+    })
+    // jsdom reports the document as hidden by default, and the refresh is
+    // deliberately suppressed while hidden.
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(1))
+
+    // An external edit moves the fingerprint, and the first refetch fails.
+    notes = [makeNote({ id: 'new', body: 'edited outside' })]
+    revision = 2
+    failNextList = true
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(document.querySelector('.skw-error')).not.toBeNull())
+    expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(1)
+
+    // The next trigger retries — the failed load did not record the new
+    // fingerprint as consumed — and the external edit appears.
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(document.querySelector('.skw-canvas')?.textContent).toContain('edited outside'))
   })
 
   it('saves the body byte-for-byte, without trimming it', async () => {

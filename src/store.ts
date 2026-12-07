@@ -10,21 +10,38 @@
  * body being the note text itself. That shape is why this store looks the way it
  * does:
  *
- * - **Reads are synchronous.** Every note is loaded once at `open()` into the
- *   in-memory map, which stays the AUTHORITATIVE cache. The wall polls with the
- *   cheap `revision` call, so a read must never touch the disk.
- * - **Writes go to disk FIRST, then to the cache.** A resolved mutation means
- *   the bytes are on disk; the cache can never run ahead of the file, and a
- *   failed write leaves the previous state intact.
+ * - **The directory is the only source of truth.** There is no note cache: every
+ *   read — the wall snapshot, one note, the counts, the poll — goes to the files
+ *   on disk. A note edited in an external editor, by another tool, or by a second
+ *   DSH window is therefore visible on the very next read. The previous build
+ *   loaded the directory once at `open()` and served an authoritative in-memory
+ *   copy, so a file changed behind its back stayed invisible until a restart —
+ *   the bug that made a hand-edited title appear to be lost.
+ * - **Reads are transient.** A read parses the files it needs and retains
+ *   nothing: a wall of hundreds of notes no longer pins every body in the Host
+ *   process for the plugin's lifetime. The poll (`revision`) only stats the
+ *   directory — it never reads a body.
+ * - **Writes go to disk atomically.** A mutation reads the note it is about to
+ *   change from disk first, so it applies OVER an external edit instead of
+ *   rewriting a stale copy. The bytes then go to a sibling temp file that is
+ *   `rename`d over the target: within one directory that is atomic, so a reader —
+ *   or a crash — sees either the old note or the new one, never a half-written
+ *   file.
  * - **Every mutation is serialised** on one chain, so a check-then-write pair —
  *   the `maxNotes` count followed by the write — cannot interleave with another
- *   request. The filesystem gives us no such guarantee on its own.
+ *   request. This does not make cross-PROCESS writes safe: two DSH instances on
+ *   one directory are still last-writer-wins per note (see README).
  * - **One unreadable file never takes the wall down.** A file that is too large,
  *   misnamed or carries a broken frontmatter block is skipped, or degraded to a
  *   note with `metaError`, but never thrown away.
+ *
+ * The revision is consequently a FINGERPRINT of the directory — each note file's
+ * name, size and timestamps — not a write counter. It changes when a file is
+ * written, edited, renamed or removed, whether through this store or not; the
+ * Client only needs to know "is this the same wall I already have?".
  */
 
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { arrangeLayouts, clampLayout, findFreeLayout, normalizeReserve, normalizeWidth, sameLayout } from './layout.js'
 import { fileNameOf, idOfFile, isNoteId, parseNoteFile, serializeNoteFile } from './frontmatter.js'
@@ -39,6 +56,8 @@ import {
   type NoteInput,
   type NoteLayout,
   type NotePatch,
+  type NoteSort,
+  type WallCounts,
 } from './types.js'
 
 /** Failure carrying a stable code the transport maps onto the RPC envelope. */
@@ -108,6 +127,59 @@ export interface StoreOptions {
   log?: ((message: string) => void) | undefined
 }
 
+/**
+ * The projection a read returns: the notes the caller asked for, the whole-wall
+ * counts, and the directory fingerprint they were read at.
+ *
+ * `counts` is computed over EVERY note, not over `notes`: the default snapshot
+ * omits archived notes, so a count derived from the returned array would always
+ * report zero archived.
+ */
+export interface StoreSnapshot {
+  notes: Note[]
+  counts: WallCounts
+  revision: number
+}
+
+/** One note file discovered by a directory scan; no file content is read yet. */
+interface ScannedFile {
+  /** Identity: the basename without `.md`. */
+  id: string
+  /** Absolute path. */
+  path: string
+  /** Basename, used for the deterministic fingerprint ordering. */
+  name: string
+  /** Bytes on disk, so an oversized file is refused before it is opened. */
+  size: number
+  mtimeMs: number
+  ctimeMs: number
+  ino: number
+  mtime: Date
+}
+
+/**
+ * How many note files one read may have open at a time.
+ *
+ * A full-wall read issues one `readFile` per note. `Promise.all` on a wall of a
+ * few hundred notes would queue them all on libuv at once for no gain, so reads
+ * are bounded: enough parallelism to hide latency, not enough to exhaust the
+ * process's file handles.
+ */
+const READ_CONCURRENCY = 32
+
+/** Same bound for the per-file `stat` calls a scan makes. */
+const SCAN_CONCURRENCY = 32
+
+/**
+ * How many distinct file problems are remembered for log de-duplication.
+ *
+ * Reads now happen on every request, so an unreadable file would otherwise log
+ * the same line on every poll. The set is bounded and holds only short keys
+ * (never note content); clearing it at the cap can at worst repeat a log line
+ * once in a while.
+ */
+const REPORTED_LIMIT = 256
+
 /** Normalize one tag: trim, lowercase, collapse inner whitespace, bound length. */
 function normalizeTag(raw: unknown): string {
   const value = String(raw ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
@@ -167,9 +239,9 @@ function normalizeBody(raw: unknown): string {
  * with the old text still on disk. Length is still capped.
  *
  * `previousLength` lets a note that is ALREADY over the cap be shortened. Such a
- * note can exist: `load()` reads a hand-written file by its byte size, and a body
- * under that limit can still exceed {@link LIMITS.body}. Rejecting every edit to
- * it left the note permanently stuck, since the only way back under the cap is to
+ * note can exist: a hand-written file is read by its byte size, and a body under
+ * that limit can still exceed {@link LIMITS.body}. Rejecting every edit to it
+ * left the note permanently stuck, since the only way back under the cap is to
  * delete characters — which is an update carrying an over-limit body until the
  * writer gets there. Growth is still refused.
  */
@@ -213,8 +285,8 @@ function normalizeLayout(raw: unknown): NoteLayout | null {
 /**
  * Reject ids that cannot name a note file before anything is touched.
  *
- * The id is now a BASENAME, so this is also the path-traversal guard: `../x`
- * must never reach `pathOf`.
+ * The id is a BASENAME, so this is also the path-traversal guard: `../x` must
+ * never reach `pathOf`.
  */
 function assertIds(raw: unknown): string[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new WallError('invalid-ids', 'Select at least one note.')
@@ -229,7 +301,7 @@ function assertIds(raw: unknown): string[] {
  * id as a final tiebreaker so two notes written in the same millisecond still
  * render in a stable order.
  */
-function compareNotes(sort: 'pinned' | 'created' | 'updated') {
+function compareNotes(sort: NoteSort) {
   return (left: Note, right: Note): number => {
     if (left.pinned !== right.pinned) return left.pinned ? -1 : 1
     if (sort === 'created') {
@@ -239,24 +311,101 @@ function compareNotes(sort: 'pinned' | 'created' | 'updated') {
   }
 }
 
+/** The whole-wall counts, computed over every parsed note. */
+function countsOf(notes: readonly Note[]): WallCounts {
+  let archived = 0
+  for (const note of notes) if (note.archived) archived += 1
+  return { total: notes.length, live: notes.length - archived, archived }
+}
+
+/** Select and order the notes one caller asked for. */
+function project(notes: readonly Note[], includeArchived: boolean, sort: NoteSort): Note[] {
+  return notes.filter((note) => includeArchived || !note.archived).sort(compareNotes(sort))
+}
+
+/** A bounded-concurrency map, for the per-file reads and stats. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, run: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  if (items.length === 0) return results
+  let next = 0
+  const workers = Math.max(1, Math.min(limit, items.length))
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      for (;;) {
+        const index = next
+        next += 1
+        if (index >= items.length) return
+        results[index] = await run(items[index]!, index)
+      }
+    }),
+  )
+  return results
+}
+
+/** Stable text for a caught non-Error, for log lines. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Whether a file error just means the path is not there any more. */
+function isGoneError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/**
+ * The directory fingerprint behind {@link StickyWallStore.revision}.
+ *
+ * It covers everything a read can observe from the directory listing alone: the
+ * set of note files, each one's byte size and its mtime/ctime, plus the inode so
+ * an atomic rewrite (temp file renamed over the target) is seen even on a
+ * coarse-grained clock. FNV-1a is deliberate: it is a few lines, has no
+ * dependency, and only has to be cheap and stable within one process. A
+ * collision would mean a client misses one refresh, not that data is lost.
+ *
+ * The files arrive sorted by name, so the same directory always hashes to the
+ * same number.
+ *
+ * The limitation is deliberate: metadata is all the poll may read. A filesystem
+ * that records timestamps only at coarse granularity can therefore hide two
+ * same-size edits made within one tick — the next change to any note file
+ * reveals the wall again. Reading every body on every poll would defeat the
+ * point of the poll.
+ */
+function fingerprintOf(files: readonly ScannedFile[]): number {
+  let hash = 2166136261
+  for (const file of files) {
+    const line = `${file.name}\u0000${String(file.size)}\u0000${String(file.mtimeMs)}\u0000${String(file.ctimeMs)}\u0000${String(file.ino)}`
+    for (let index = 0; index < line.length; index += 1) {
+      hash ^= line.charCodeAt(index)
+      hash = Math.imul(hash, 16777619)
+    }
+  }
+  // The Client treats a non-positive revision as "the Host could not answer",
+  // so the fingerprint is never handed out as zero.
+  return hash >>> 0 || 1
+}
+
 /** The store facade the Host endpoint and the agent tool share. */
 export class StickyWallStore {
   /** Absolute directory the notes live in. */
   readonly notesDir: string
-  private readonly notes = new Map<string, Note>()
   private readonly maxNotes: number
   private readonly now: () => Date
   private readonly log: (message: string) => void
-  /** Backing counter for {@link revision}. */
-  private counter = 0
   private closed = false
+  /** File problems already logged, so a per-request read does not spam the log. */
+  private readonly reported = new Set<string>()
   /**
    * Store-level mutation chain.
    *
    * A read-then-write pair (the `maxNotes` check followed by the file write) is
    * two steps, and two concurrent creates at the boundary would both read the
-   * pre-write count and both succeed. Every mutation therefore runs on this
+   * pre-write state and both succeed. Every mutation therefore runs on this
    * chain, so each check and its write are one indivisible step.
+   *
+   * Reads are NOT on the chain: they only observe, and an atomic write means a
+   * reader sees either the old file or the new one.
    */
   private chain: Promise<unknown> = Promise.resolve()
 
@@ -268,13 +417,14 @@ export class StickyWallStore {
   }
 
   /**
-   * Open the notes directory and load every note.
+   * Open the notes directory.
    *
    * Order matters: the one-time migration runs BEFORE the directory is created,
    * because the migration publishes its result with a single atomic `rename` of
    * a staging directory and would otherwise have to rename over a directory this
-   * method had just made. Once the directory and the cache agree, the store is
-   * usable; every later read is served from memory.
+   * method had just made. Opening loads nothing: the wall is read from disk per
+   * request, and the only directory work this method does is decide whether the
+   * wall is brand new and needs its welcome note.
    */
   static async open(options: StoreOptions): Promise<StickyWallStore> {
     const store = new StickyWallStore(options)
@@ -305,22 +455,24 @@ export class StickyWallStore {
       }
     }
     await mkdir(store.notesDir, { recursive: true })
-    await store.load()
     // Never seed after a failure: the seed is what would cancel the retry.
     if (options.seedWelcomeNote && !migrationFailed) await store.seedWelcomeNote()
     return store
   }
 
   /**
-   * Monotonic change counter; bumps once per mutation that actually changed
-   * something.
+   * The directory fingerprint: equal means no note file changed since it was
+   * taken.
    *
-   * The Client cannot be pushed to, so it polls. An unchanged number means the
-   * caller must not touch component state at all — that is what keeps a
-   * background refresh from interrupting someone mid-composition in the editor.
+   * This is the cheap poll behind the Client's background refresh. It stats the
+   * directory and nothing else — no body is read — so a wall nobody touched costs
+   * one listing, and an edit made OUTSIDE this store (an editor, the agent's file
+   * tools, a second window) changes the number and triggers a reload. That is
+   * exactly what the old write-counter revision could never do.
    */
-  get revision(): number {
-    return this.counter
+  async revision(): Promise<number> {
+    this.assertOpen()
+    return fingerprintOf(await this.scan())
   }
 
   /**
@@ -357,72 +509,155 @@ export class StickyWallStore {
   }
 
   /**
-   * Read every note file into the cache.
+   * Report a file problem once per distinct key.
    *
-   * The directory is the source of truth, so this is deliberately forgiving: a
-   * subdirectory, a file that is not named after a valid note id, a file too
-   * large to be a note, or one that cannot be read is skipped with a log line
-   * and the rest of the wall still opens.
+   * Reads happen per request now, so logging every skip would repeat the same
+   * line on every poll. The key is the file name plus what failed, so a genuinely
+   * new problem is still reported.
    */
-  private async load(): Promise<void> {
+  private report(key: string, message: string): void {
+    if (this.reported.has(key)) return
+    if (this.reported.size >= REPORTED_LIMIT) this.reported.clear()
+    this.reported.add(key)
+    this.log(message)
+  }
+
+  /**
+   * Stat the notes directory into the files a read might use.
+   *
+   * Deliberately forgiving, because the directory is the user's: a subdirectory,
+   * a file that is not named after a valid note id, or one that vanishes or
+   * cannot be stat'ed is skipped and the rest of the wall still reads. No file
+   * content is read here — this is the poll path as well as the first step of a
+   * full read.
+   */
+  private async scan(): Promise<ScannedFile[]> {
     let entries
     try {
       entries = await readdir(this.notesDir, { withFileTypes: true })
     } catch (error) {
-      // The directory was removed between `mkdir` and here; an empty wall is the
+      // The directory was removed since the last write; an empty wall is the
       // right answer, and the first write recreates it.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
-    for (const entry of entries) {
-      if (!entry.isFile()) continue
+    const scanned = await mapLimit(entries, SCAN_CONCURRENCY, async (entry): Promise<ScannedFile | null> => {
+      if (!entry.isFile()) return null
       const id = idOfFile(entry.name)
-      if (id === null) continue
+      if (id === null) return null
       const path = join(this.notesDir, entry.name)
       try {
-        // Size is checked BEFORE the read: the point of the cap is not to hand a
-        // 200 MB accidental paste to the parser at all.
         const info = await stat(path)
-        if (info.size > LIMITS.fileBytes) {
-          this.log(`sticky-wall: skipping oversized note file ${entry.name} (${String(info.size)} bytes)`)
-          continue
-        }
-        const parsed = parseNoteFile(await readFile(path, 'utf8'), {
-          fallbackId: id,
-          // The file's own mtime is the only honest timestamp a hand-written
-          // note has; a note WITH frontmatter keeps its authored `created`.
-          fallbackTime: info.mtime.toISOString(),
-        })
-        /**
-         * Enforce the body limit on the way IN as well as on the way out.
-         *
-         * `LIMITS.fileBytes` (4 MB) is a different guard: a file can be well
-         * under it and still carry a body twenty times the documented maximum.
-         * That body used to load happily and then be impossible to save — every
-         * `update` carrying it back was rejected with `body-too-long`, so the
-         * note was trapped in the editor. It is also what the renderer would have
-         * to lay out, and the client-side cost is linear in its length.
-         *
-         * The note is kept, not dropped: a hand-written file is the user's text,
-         * so it loads with a `metaError` the card can flag, and the editor can
-         * still shorten it.
-         */
-        const tooLong = parsed.note.body.length > LIMITS.body
-          ? `body-too-long:${String(parsed.note.body.length)}`
-          : undefined
-        // The file name is the identity on disk. A frontmatter `id` that
-        // disagrees (a hand-copied file, a rename) must not become a second
-        // address for the same note: the next write would then land in a
-        // different file and leave the loaded one behind.
-        this.notes.set(id, {
-          ...parsed.note,
-          id,
-          ...(tooLong === undefined ? {} : { metaError: parsed.note.metaError ?? tooLong }),
-        })
+        // A dirent can race a rename/delete; only a regular file is a note.
+        if (!info.isFile()) return null
+        return { id, path, name: entry.name, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, mtime: info.mtime }
       } catch (error) {
-        this.log(`sticky-wall: skipping unreadable note file ${entry.name}: ${error instanceof Error ? error.message : String(error)}`)
+        // Vanished between the listing and the stat: another request removed it,
+        // which is not a problem worth a log line.
+        if (isGoneError(error)) return null
+        this.report(`scan:${entry.name}:${errorText(error)}`, `sticky-wall: skipping unreadable note file ${entry.name}: ${errorText(error)}`)
+        return null
       }
+    })
+    // Sorted by code unit, not locale: the fingerprint must be stable across
+    // processes and host locales.
+    return scanned
+      .filter((file): file is ScannedFile => file !== null)
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+  }
+
+  /**
+   * Read and parse one scanned note file; `null` when it cannot be a note.
+   *
+   * The size cap is checked BEFORE the read: the point of it is not to hand a
+   * 200 MB accidental paste to the parser at all.
+   */
+  private async readScan(file: ScannedFile): Promise<Note | null> {
+    if (file.size > LIMITS.fileBytes) {
+      this.report(
+        `oversized:${file.name}:${String(file.size)}`,
+        `sticky-wall: skipping oversized note file ${file.name} (${String(file.size)} bytes)`,
+      )
+      return null
     }
+    let text: string
+    try {
+      text = await readFile(file.path, 'utf8')
+    } catch (error) {
+      // A file that vanished after the scan is not a problem: the deletion just
+      // won the race with this read.
+      if (isGoneError(error)) return null
+      this.report(`read:${file.name}:${errorText(error)}`, `sticky-wall: skipping unreadable note file ${file.name}: ${errorText(error)}`)
+      return null
+    }
+    try {
+      const parsed = parseNoteFile(text, {
+        fallbackId: file.id,
+        // The file's own mtime is the only honest timestamp a hand-written note
+        // has; a note WITH frontmatter keeps its authored timestamps.
+        fallbackTime: file.mtime.toISOString(),
+      })
+      /**
+       * Enforce the body limit on the way IN as well as on the way out.
+       *
+       * `LIMITS.fileBytes` (4 MB) is a different guard: a file can be well under
+       * it and still carry a body twenty times the documented maximum. Such a
+       * body used to read happily and then be impossible to save — every update
+       * carrying it back was rejected with `body-too-long`, so the note was
+       * trapped in the editor. It is also what the renderer would have to lay
+       * out, and the client-side cost is linear in its length.
+       *
+       * The note is kept, not dropped: a hand-written file is the user's text, so
+       * it reads with a `metaError` the card can flag, and the editor can still
+       * shorten it.
+       */
+      const tooLong = parsed.note.body.length > LIMITS.body
+        ? `body-too-long:${String(parsed.note.body.length)}`
+        : undefined
+      // The file name is the identity on disk. A frontmatter `id` that disagrees
+      // (a hand-copied file, a rename) must not become a second address for the
+      // same note: the next write would then land in a different file and leave
+      // the read one behind.
+      return {
+        ...parsed.note,
+        id: file.id,
+        ...(tooLong === undefined ? {} : { metaError: parsed.note.metaError ?? tooLong }),
+      }
+    } catch (error) {
+      this.report(`parse:${file.name}:${errorText(error)}`, `sticky-wall: skipping unreadable note file ${file.name}: ${errorText(error)}`)
+      return null
+    }
+  }
+
+  /** Read every scanned file, dropping the ones that cannot be notes. */
+  private async readAll(files: readonly ScannedFile[]): Promise<Note[]> {
+    const notes = await mapLimit(files, READ_CONCURRENCY, (file) => this.readScan(file))
+    return notes.filter((note): note is Note => note !== null)
+  }
+
+  /**
+   * Read one note by id straight from its file.
+   *
+   * A missing file (or an id that cannot be a file name) is `null`, not an
+   * error: the caller decides whether that is a `not-found` or a harmless
+   * "absent". This is also why the id is re-validated here — the agent tool and
+   * the RPC both pass user text through.
+   */
+  private async readById(id: string): Promise<Note | null> {
+    if (!isNoteId(id)) return null
+    const path = join(this.notesDir, fileNameOf(id))
+    let info
+    try {
+      // `lstat`, not `stat`: `scan()` only lists regular files, so following a
+      // symlink here would return a note the wall never shows — and a write would
+      // replace the link with a regular file, silently diverging from its target.
+      info = await lstat(path)
+    } catch (error) {
+      if (isGoneError(error)) return null
+      throw error
+    }
+    if (!info.isFile()) return null
+    return this.readScan({ id, path, name: fileNameOf(id), size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, mtime: info.mtime })
   }
 
   /**
@@ -439,8 +674,8 @@ export class StickyWallStore {
     const temporary = `${target}.tmp`
     await mkdir(this.notesDir, { recursive: true })
     // The temp name never ends in `.md`, so a crash that strands one here is
-    // skipped by {@link load} as "not a note file" instead of being read back as
-    // a half-written note or a duplicate.
+    // skipped by a scan as "not a note file" instead of being read back as a
+    // half-written note or a duplicate.
     try {
       await writeFile(temporary, serializeNoteFile(note), 'utf8')
       await rename(temporary, target)
@@ -456,23 +691,20 @@ export class StickyWallStore {
     await rm(this.pathOf(id), { force: true })
   }
 
-  private liveCount(): number {
-    let count = 0
-    for (const note of this.notes.values()) if (!note.archived) count += 1
-    return count
-  }
-
   /**
    * Reject a write that would take the live (non-archived) note count past
    * `maxNotes`.
    *
    * Every path that can make a note live goes through this — `create`, an
    * `update` that unarchives, and a batch restore — because the documented cap
-   * is an invariant of the wall, not a hint on the create form.
+   * is an invariant of the wall, not a hint on the create form. The caller
+   * passes the notes it just read, so the check costs no extra disk read.
    */
-  private assertRoom(incomingLive: number): void {
+  private assertRoom(notes: readonly Note[], incomingLive: number): void {
     if (incomingLive <= 0) return
-    const projected = this.liveCount() + incomingLive
+    let live = 0
+    for (const note of notes) if (!note.archived) live += 1
+    const projected = live + incomingLive
     if (projected > this.maxNotes) {
       throw new WallError('wall-full', `The wall already holds ${this.maxNotes} notes; archive or delete one first.`, {
         limit: this.maxNotes,
@@ -481,9 +713,16 @@ export class StickyWallStore {
     }
   }
 
-  /** Write the one-time welcome note on a brand-new wall. */
+  /**
+   * Write the one-time welcome note on a brand-new wall.
+   *
+   * Emptiness is judged by the directory listing, not by parsing every note: the
+   * seed must never write into a directory that already holds note files, even
+   * ones this build cannot parse — that is how the 0.8.0 incident overwrote a
+   * user's recovered wall.
+   */
   private async seedWelcomeNote(): Promise<void> {
-    if (this.notes.size > 0) return
+    if ((await this.scan()).length > 0) return
     const stamp = this.now().toISOString()
     const note: Note = {
       // A RANDOM id, not the literal `welcome`.
@@ -513,20 +752,41 @@ export class StickyWallStore {
       layout: { x: 300, y: -420, rotate: -1.6, width: 'md' },
     }
     await this.writeNote(note)
-    this.notes.set(note.id, note)
-    this.counter += 1
   }
 
-  /** One note by id, or `null` when the wall has no such note. */
-  read(id: string): Note | null {
+  /**
+   * One note by id, or `null` when the wall has no such note.
+   *
+   * Read from disk on every call: a note edited outside the store is returned as
+   * it is now, not as it was when the plugin started.
+   */
+  async read(id: string): Promise<Note | null> {
     this.assertOpen()
-    return this.notes.get(id) ?? null
+    return this.readById(id)
+  }
+
+  /**
+   * Read the wall and the two numbers the Client needs in one pass.
+   *
+   * One directory scan, one parse of each note, one fingerprint: the transport's
+   * `list` must return notes AND whole-wall counts AND the revision they were
+   * read at, and doing that as three separate store calls would read every file
+   * three times.
+   */
+  async snapshot(includeArchived = false, sort: NoteSort = 'pinned'): Promise<StoreSnapshot> {
+    this.assertOpen()
+    const files = await this.scan()
+    const all = await this.readAll(files)
+    return {
+      notes: project(all, includeArchived, sort),
+      counts: countsOf(all),
+      revision: fingerprintOf(files),
+    }
   }
 
   /** Every stored note, newest-relevant first; archived ones only on request. */
-  list(includeArchived = false, sort: 'pinned' | 'created' | 'updated' = 'pinned'): Note[] {
-    this.assertOpen()
-    return this.gathered(includeArchived, sort)
+  async list(includeArchived = false, sort: NoteSort = 'pinned'): Promise<Note[]> {
+    return (await this.snapshot(includeArchived, sort)).notes
   }
 
   /**
@@ -535,33 +795,13 @@ export class StickyWallStore {
    * This is the ONLY honest source for those numbers. `list` returns a
    * projection — the default call omits archived notes entirely — so a caller
    * counting `archived` out of a `list` result is counting its own filter and
-   * will read zero on a wall that has an archive. Every note in the map is
-   * counted here, archived or not.
+   * will read zero on a wall that has an archive. Every note on disk is counted
+   * here, archived or not.
    */
-  counts(): { total: number; live: number; archived: number } {
+  async counts(): Promise<WallCounts> {
     this.assertOpen()
-    let archived = 0
-    for (const note of this.notes.values()) if (note.archived) archived += 1
-    const total = this.notes.size
-    return { total, live: total - archived, archived }
-  }
-
-  /**
-   * The snapshot the store's own mutations work from.
-   *
-   * Deliberately does NOT check `closed`: {@link close} drains queued writes
-   * AFTER flipping the flag, so a mutation that was already acknowledged still
-   * has to run to completion — refusing it here would lose a note the caller
-   * was told was saved. It is private for exactly that reason: an outside caller
-   * always goes through {@link list}, which does check.
-   */
-  private gathered(includeArchived: boolean, sort: 'pinned' | 'created' | 'updated'): Note[] {
-    const notes: Note[] = []
-    for (const note of this.notes.values()) {
-      if (note.archived && !includeArchived) continue
-      notes.push(note)
-    }
-    return notes.sort(compareNotes(sort))
+    const files = await this.scan()
+    return countsOf(await this.readAll(files))
   }
 
   /**
@@ -585,18 +825,24 @@ export class StickyWallStore {
     // from disk as well; a generated UUID already satisfies this.
     if (id !== undefined && !isNoteId(id)) throw new WallError('invalid-ids', `Note id ${JSON.stringify(id)} cannot be a file name.`, { id })
     if (id !== undefined) {
-      // The FILE is the identity, not the cache entry: a note file big enough to
-      // be skipped at load, or one written by another tool while this store was
-      // open, is not in `notes` but is very much on disk. Overwriting it with a
-      // fresh note would destroy a file the user still has.
-      if (this.notes.has(id)) throw new WallError('duplicate-id', `A note with id ${JSON.stringify(id)} already exists.`)
-      const taken = await stat(this.pathOf(id)).then(
+      // The FILE is the identity, not whatever a previous read happened to
+      // return: a note file big enough to be skipped at read, or one written by
+      // another tool while this store was open, is a file the user still has.
+      // Overwriting it with a fresh note would destroy it.
+      // `lstat`: any path already at that name — a note file, a directory or a
+      // symlink — must not be renamed over.
+      const taken = await lstat(this.pathOf(id)).then(
         () => true,
-        () => false,
+        (error: NodeJS.ErrnoException) => {
+          if (isGoneError(error)) return false
+          throw error
+        },
       )
       if (taken) throw new WallError('duplicate-id', `A note file named ${JSON.stringify(fileNameOf(id))} already exists.`, { id })
     }
-    this.assertRoom(1)
+    // The cap and the free-spot search both need the current wall; read it once.
+    const existing = await this.readAll(await this.scan())
+    this.assertRoom(existing, 1)
     const stamp = this.now().toISOString()
     const note: Note = {
       id: id ?? globalThis.crypto.randomUUID(),
@@ -615,12 +861,9 @@ export class StickyWallStore {
     // grows outward — so the user's tenth capture could land a screen away from
     // where they were looking, which reads as the capture having failed.
     if (note.layout === null) {
-      note.layout = findFreeLayout(note, this.gathered(true, 'pinned'), { centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE) })
+      note.layout = findFreeLayout(note, project(existing, true, 'pinned'), { centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE) })
     }
-    // Disk first, then the cache: a resolution means the note exists as a file.
     await this.writeNote(note)
-    this.notes.set(note.id, note)
-    this.counter += 1
     return note
   }
 
@@ -631,19 +874,20 @@ export class StickyWallStore {
   }
 
   private async updateNow(id: string, patch: NotePatch): Promise<Note> {
-    const current = this.notes.get(id)
-    if (current === undefined) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
+    // Read the note as it is on disk RIGHT NOW, so the patch is applied over an
+    // external edit instead of over a stale copy held since startup.
+    const current = await this.readById(id)
+    if (current === null) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
     // The patch is applied OVER the current note, so `extra` (unknown
-    // frontmatter keys the user or a newer build owns) and `metaError` (why this
-    // file's frontmatter is suspect) ride through untouched.
+    // frontmatter keys the user or a newer build owns) rides through untouched.
     const next: Note = { ...current }
     if (patch?.body !== undefined) next.body = normalizeBodyForUpdate(patch.body, current.body.length)
     /**
      * Clear the over-limit flag once the body fits again.
      *
-     * `load()` marks a hand-written note whose body exceeded the cap so the card
-     * can say why it is unsaveable. Shortening the body is the fix, so the mark
-     * has to come off — otherwise the card keeps warning about a problem that no
+     * A hand-written note whose body exceeded the cap is marked so the card can
+     * say why it is unsaveable. Shortening the body is the fix, so the mark has
+     * to come off — otherwise the card keeps warning about a problem that no
      * longer exists. Any OTHER `metaError` (a malformed or newer frontmatter) is
      * left alone: it describes the file, not the length.
      */
@@ -656,16 +900,16 @@ export class StickyWallStore {
     if (patch?.pinned !== undefined) next.pinned = patch.pinned === true
     if (patch?.archived !== undefined) next.archived = patch.archived === true
     // Restoring an archived note makes it live again, so it must fit the cap.
-    if (current.archived && !next.archived) this.assertRoom(1)
+    if (current.archived && !next.archived) {
+      this.assertRoom(await this.readAll(await this.scan()), 1)
+    }
     const changed = (['body', 'title', 'color', 'pinned', 'archived'] as const).some((key) => next[key] !== current[key]) ||
       JSON.stringify(next.tags) !== JSON.stringify(current.tags)
     // A patch that changes nothing writes nothing: no file churn, no revision
-    // bump, so a polling Client sees no reason to re-render.
+    // change, so a polling Client sees no reason to re-render.
     if (!changed) return current
     next.updatedAt = this.now().toISOString()
     await this.writeNote(next)
-    this.notes.set(id, next)
-    this.counter += 1
     return next
   }
 
@@ -683,24 +927,31 @@ export class StickyWallStore {
 
   private async setArchivedNow(ids: string[], archived: boolean): Promise<Note[]> {
     const selected = assertIds(ids)
+    // One read gives the validation state AND the records to write, so a
+    // many-note batch does not stat/read the wall once per id on top of the cap.
+    const all = await this.readAll(await this.scan())
+    const byId = new Map(all.map((note) => [note.id, note]))
     const targets: Note[] = []
     for (const id of selected) {
-      const current = this.notes.get(id)
+      const current = byId.get(id)
       if (current === undefined) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
       if (current.archived !== archived) targets.push(current)
     }
     // A restore batch makes every target live; check the whole batch up front so
     // a partial restore can never exceed the cap.
-    if (!archived) this.assertRoom(targets.length)
+    if (!archived) this.assertRoom(all, targets.length)
     const changed: Note[] = []
     const stamp = this.now().toISOString()
-    for (const current of targets) {
-      const next: Note = { ...current, archived, updatedAt: stamp }
+    for (const target of targets) {
+      // Apply the flag to the file as it is NOW. Re-reading protects an edit that
+      // an external writer saved after this batch was validated: writing the whole
+      // file from the validation snapshot would revert that edit.
+      const latest = await this.readById(target.id)
+      if (latest === null) continue
+      const next: Note = { ...latest, archived, updatedAt: stamp }
       await this.writeNote(next)
-      this.notes.set(next.id, next)
       changed.push(next)
     }
-    if (changed.length > 0) this.counter += 1
     return changed
   }
 
@@ -720,15 +971,25 @@ export class StickyWallStore {
   private async removeNow(ids: string[]): Promise<string[]> {
     const selected = assertIds(ids)
     for (const id of selected) {
-      if (!this.notes.has(id)) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
+      // The file is the record; deleting it needs no parse, and a file too large
+      // to read is still a file the caller named. `lstat` with an `isFile` check
+      // keeps a directory or a symlink that happens to carry the id out of the
+      // batch: `rm` without `recursive` would throw mid-way through and leave the
+      // earlier deletions applied.
+      let info
+      try {
+        info = await lstat(this.pathOf(id))
+      } catch (error) {
+        if (isGoneError(error)) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
+        throw error
+      }
+      if (!info.isFile()) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
     }
     const removed: string[] = []
     for (const id of selected) {
       await this.dropFile(id)
-      this.notes.delete(id)
       removed.push(id)
     }
-    if (removed.length > 0) this.counter += 1
     return removed
   }
 
@@ -746,15 +1007,13 @@ export class StickyWallStore {
   }
 
   private async moveNow(id: string, layout: NoteLayout): Promise<Note> {
-    const current = this.notes.get(id)
-    if (current === undefined) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
+    const current = await this.readById(id)
+    if (current === null) throw new WallError('not-found', `No note with id ${JSON.stringify(id)}.`, { id })
     const next = normalizeLayout(layout)
-    // The same placement again is a no-op: no write, no revision bump.
+    // The same placement again is a no-op: no write, no revision change.
     if (sameLayout(current.layout, next)) return current
     const moved: Note = { ...current, layout: next }
     await this.writeNote(moved)
-    this.notes.set(id, moved)
-    this.counter += 1
     return moved
   }
 
@@ -775,18 +1034,22 @@ export class StickyWallStore {
     // archived-but-visible card at its dragged position, on top of the freshly
     // tidied ones — the wall has to be tidy in every filter, not just the
     // default one.
-    const current = this.gathered(true, 'pinned')
+    const current = project(await this.readAll(await this.scan()), true, 'pinned')
     const planned = arrangeLayouts(current, { centreReserve: normalizeReserve(options.centreReserve ?? CENTRE_RESERVE) })
     const changed: Note[] = []
     for (const note of current) {
       const target = planned.get(note.id)
       if (target === undefined || sameLayout(note.layout, target)) continue
-      const moved: Note = { ...note, layout: target }
+      // Re-read literally before the write: packing a large wall takes long
+      // enough that an external editor can save a body in between, and writing
+      // the whole file from the packing snapshot would revert it. The placement
+      // still comes from the planned pass; only the content is taken fresh.
+      const latest = await this.readById(note.id)
+      if (latest === null) continue
+      const moved: Note = { ...latest, layout: target }
       await this.writeNote(moved)
-      this.notes.set(note.id, moved)
       changed.push(moved)
     }
-    if (changed.length > 0) this.counter += 1
     return changed
   }
 
@@ -803,21 +1066,23 @@ export class StickyWallStore {
   }
 
   private async clearArchivedNow(): Promise<string[]> {
-    const archived = this.gathered(true, 'pinned').filter((note) => note.archived).map((note) => note.id)
+    const archived = (await this.readAll(await this.scan())).filter((note) => note.archived).map((note) => note.id)
     const removed: string[] = []
     for (const id of archived) {
+      // Re-check right before the delete. If an external edit unarchived the note
+      // after the sweep listed it, deleting it would be data loss.
+      const latest = await this.readById(id)
+      if (latest === null || !latest.archived) continue
       await this.dropFile(id)
-      this.notes.delete(id)
       removed.push(id)
     }
-    if (removed.length > 0) this.counter += 1
     return removed
   }
 
   /** Compact plain-text digest of the wall for the model-facing tool. */
-  summary(limit = 20): { total: number; archived: number; notes: Note[] } {
+  async summary(limit = 20): Promise<{ total: number; archived: number; notes: Note[] }> {
     this.assertOpen()
-    const all = this.list(true, 'updated')
+    const all = await this.list(true, 'updated')
     return {
       total: all.length,
       archived: all.filter((note) => note.archived).length,

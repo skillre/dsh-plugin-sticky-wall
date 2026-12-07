@@ -1,20 +1,20 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { StickyWallStore, WallError } from '../src/store.js'
 import { footprintOf, intersectsReserve } from '../src/layout.js'
-import { fileNameOf, parseNoteFile } from '../src/frontmatter.js'
+import { fileNameOf, parseNoteFile, serializeNoteFile } from '../src/frontmatter.js'
 import { LAYOUT_LIMITS, LIMITS, type Note } from '../src/types.js'
 
 /**
- * The store now owns a real directory, so every test gets a real one.
+ * The store owns a real directory, so every test gets a real one.
  *
- * There is no in-memory stand-in any more, deliberately: the whole point of the
- * 0.8.0 change is that a note is a file, and a fake would never exercise the
- * atomic write, the frontmatter round-trip or the load path — which is exactly
- * where the failures live. `mkdtemp` under the OS temp directory keeps the tests
- * hermetic and lets them run in parallel.
+ * There is no in-memory stand-in any more, deliberately: a note is a file, and a
+ * fake would never exercise the atomic write, the frontmatter round-trip or the
+ * per-request disk read — which is exactly where the failures live. `mkdtemp`
+ * under the OS temp directory keeps the tests hermetic and lets them run in
+ * parallel.
  */
 const created: string[] = []
 
@@ -87,9 +87,9 @@ describe('sticky-wall store', () => {
     expect(note.pinned).toBe(false)
     expect(note.archived).toBe(false)
     expect(note.createdAt).toBe(note.updatedAt)
-    expect(store.list()).toHaveLength(1)
-    expect(store.read(note.id)).toEqual(note)
-    expect(store.read('absent')).toBeNull()
+    expect((await store.list())).toHaveLength(1)
+    expect((await store.read(note.id))).toEqual(note)
+    expect((await store.read('absent'))).toBeNull()
   })
 
   it('rejects an empty body, an over-long body and an unknown color', async () => {
@@ -113,7 +113,7 @@ describe('sticky-wall store', () => {
     // A reopen goes through the parser, which must give back exactly the same
     // characters — this is the round-trip the whole file format rests on.
     const reopened = await makeStore({ dir: store.notesDir })
-    expect(reopened.read(note.id)?.body).toBe(body)
+    expect((await reopened.read(note.id))?.body).toBe(body)
   })
 
   it('normalizes CRLF line endings without touching anything else', async () => {
@@ -133,9 +133,9 @@ describe('sticky-wall store', () => {
       layout: { x: -123.5, y: 456, rotate: -3.25, width: 'lg' },
     })
     await store.setArchived([note.id], true)
-    const before = store.read(note.id)!
+    const before = (await store.read(note.id))!
     const reopened = await makeStore({ dir: store.notesDir })
-    const after = reopened.read(note.id)!
+    const after = (await reopened.read(note.id))!
     expect(after).toMatchObject({
       id: before.id,
       title: before.title,
@@ -149,8 +149,8 @@ describe('sticky-wall store', () => {
       updatedAt: before.updatedAt,
     })
     // Archived notes are still files, and still load.
-    expect(reopened.list(true)).toHaveLength(1)
-    expect(reopened.list()).toHaveLength(0)
+    expect((await reopened.list(true))).toHaveLength(1)
+    expect((await reopened.list())).toHaveLength(0)
   })
 
   it('loads a hand-written note file and keeps its timestamps', async () => {
@@ -161,7 +161,7 @@ describe('sticky-wall store', () => {
     // takes the file's mtime as its timestamps and the whole text as its body.
     await writeFile(join(dir, 'hand-made.md'), 'written by hand\n', 'utf8')
     const store = await makeStore({ dir })
-    const note = store.read('hand-made')!
+    const note = (await store.read('hand-made'))!
     expect(note.body).toBe('written by hand\n')
     expect(note.title).toBe('')
     expect(new Date(note.createdAt).getTime()).toBe((await stat(join(dir, 'hand-made.md'))).mtime.getTime())
@@ -174,14 +174,14 @@ describe('sticky-wall store', () => {
     await makeStore({ dir })
     await writeFile(join(dir, 'mangled.md'), '---\nthis is not yaml\ncolor: pink\n---\n\nstill here\n', 'utf8')
     const store = await makeStore({ dir })
-    const note = store.read('mangled')
+    const note = (await store.read('mangled'))
     expect(note).not.toBeNull()
     expect(note?.metaError).toBe('malformed-frontmatter')
     // The body is everything after the closing delimiter, minus the one
     // separator newline — so the note's own text survives even though its
     // attributes did not.
     expect(note?.body).toBe('still here\n')
-    expect(store.list()).toHaveLength(1)
+    expect((await store.list())).toHaveLength(1)
   })
 
   it('preserves unknown frontmatter keys through a write', async () => {
@@ -189,18 +189,22 @@ describe('sticky-wall store', () => {
     await makeStore({ dir })
     await writeFile(join(dir, 'extras.md'), '---\nid: extras\ncolor: green\ndue: 2026-01-01\n---\n\nbody\n', 'utf8')
     const store = await makeStore({ dir })
-    expect(store.read('extras')?.extra).toEqual({ due: '2026-01-01' })
+    expect((await store.read('extras'))?.extra).toEqual({ due: '2026-01-01' })
     await store.update('extras', { title: 'Renamed' })
     // A write must not silently destroy a key this build does not understand.
     const text = await readFile(join(dir, 'extras.md'), 'utf8')
     expect(text).toContain('due:')
     expect(text).toContain('2026-01-01')
-    expect(store.read('extras')?.extra).toEqual({ due: '2026-01-01' })
-    // And the metaError of a suspect file rides along untouched, too.
+    expect((await store.read('extras'))?.extra).toEqual({ due: '2026-01-01' })
+    // And the metaError of a suspect file is a parse-time fact, not stored data:
+    // the write replaces the malformed block with well-formed frontmatter, so the
+    // next read — which now comes from the file, not a cache — no longer flags it.
+    // (The old in-memory copy kept warning about a block the store had repaired.)
     await writeFile(join(dir, 'suspect.md'), '---\nbad line\n---\n\nsuspect body\n', 'utf8')
     const reloaded = await makeStore({ dir })
+    expect((await reloaded.read('suspect'))?.metaError).toBe('malformed-frontmatter')
     await reloaded.update('suspect', { body: 'edited' })
-    expect(reloaded.read('suspect')?.metaError).toBe('malformed-frontmatter')
+    expect((await reloaded.read('suspect'))?.metaError).toBeUndefined()
   })
 
   it('skips an oversized note file without losing the rest of the wall', async () => {
@@ -210,8 +214,8 @@ describe('sticky-wall store', () => {
     const messages: string[] = []
     await writeFile(join(dir, 'huge.md'), Buffer.alloc(LIMITS.fileBytes + 1, 97))
     const reopened = await makeStore({ dir, log: (message) => messages.push(message) })
-    expect(reopened.read('huge')).toBeNull()
-    expect(reopened.list()).toHaveLength(1)
+    expect((await reopened.read('huge'))).toBeNull()
+    expect((await reopened.list())).toHaveLength(1)
     expect(messages.join('\n')).toMatch(/oversized/)
   })
 
@@ -221,49 +225,146 @@ describe('sticky-wall store', () => {
     await writeFile(join(dir, 'notes.txt'), 'not a note', 'utf8')
     await writeFile(join(dir, '.hidden.md'), 'not a note either', 'utf8')
     const store = await makeStore({ dir })
-    expect(store.list(true)).toHaveLength(0)
+    expect((await store.list(true))).toHaveLength(0)
   })
 
-  it('bumps the revision only when a mutation really changes something', async () => {
+  it('derives the revision from the note files and changes it only when one does', async () => {
     const store = await makeStore()
-    expect(store.revision).toBe(0)
+    const empty = await store.revision()
     const note = await store.create({ body: 'first' })
-    expect(store.revision).toBe(1)
+    const created = await store.revision()
+    expect(created).not.toBe(empty)
     // A no-op patch, the same placement again, archiving what is already
-    // archived and tidying a tidy wall are all non-events: a polling Client must
-    // see no reason to re-render.
+    // archived and tidying a tidy wall all write nothing. The revision is a
+    // fingerprint of the directory, so none of them may move it: a polling
+    // Client must see no reason to re-render.
     await store.update(note.id, { body: 'first' })
-    expect(store.revision).toBe(1)
+    expect(await store.revision()).toBe(created)
     await store.move(note.id, note.layout!)
-    expect(store.revision).toBe(1)
+    expect(await store.revision()).toBe(created)
     await store.setArchived([note.id], false)
-    expect(store.revision).toBe(1)
+    expect(await store.revision()).toBe(created)
     await expect(store.clearArchived()).resolves.toEqual([])
-    expect(store.revision).toBe(1)
+    expect(await store.revision()).toBe(created)
     await store.arrange()
-    const arranged = store.revision
+    const arranged = await store.revision()
     await expect(store.arrange()).resolves.toEqual([])
-    expect(store.revision).toBe(arranged)
-    // Real changes each bump it exactly once.
+    expect(await store.revision()).toBe(arranged)
+    // A real change moves it — and so does removing the file.
     await store.update(note.id, { body: 'second' })
-    expect(store.revision).toBe(arranged + 1)
-    await store.setArchived([note.id], true)
-    expect(store.revision).toBe(arranged + 2)
+    const updated = await store.revision()
+    expect(updated).not.toBe(arranged)
     await store.remove([note.id])
-    expect(store.revision).toBe(arranged + 3)
+    expect(await store.revision()).not.toBe(updated)
   })
 
-  it('keeps one revision bump per batch, not per note', async () => {
+  it('treats a batch that changes nothing as a non-event', async () => {
     const store = await makeStore()
     const first = await store.create({ body: 'a' })
     const second = await store.create({ body: 'b' })
-    const before = store.revision
-    // A batch is one user action, so one bump — the Client reconciles the whole
-    // mutation result in one pass either way.
+    const before = await store.revision()
     expect(await store.setArchived([first.id, second.id], true)).toHaveLength(2)
-    expect(store.revision).toBe(before + 1)
-    expect(await store.setArchived([first.id, second.id], false)).toHaveLength(2)
-    expect(store.revision).toBe(before + 2)
+    const archived = await store.revision()
+    expect(archived).not.toBe(before)
+    // Repeating the same batch rewrites nothing, so the fingerprint stays put
+    // and the Client is not asked to re-render.
+    await expect(store.setArchived([first.id, second.id], true)).resolves.toEqual([])
+    expect(await store.revision()).toBe(archived)
+  })
+
+  it('answers a snapshot with the notes, the whole-wall counts and the poll fingerprint', async () => {
+    // `snapshot()` is the one call the transport makes for `list`; if it ever
+    // returned a different revision from the poll, the Client would refetch on
+    // every trigger.
+    const store = await makeStore()
+    const live = await store.create({ body: 'live' })
+    const archived = await store.create({ body: 'archived' })
+    await store.setArchived([archived.id], true)
+    const snapshot = await store.snapshot(false, 'pinned')
+    expect(snapshot.notes.map((note) => note.id)).toEqual([live.id])
+    expect(snapshot.counts).toEqual({ total: 2, live: 1, archived: 1 })
+    expect(snapshot.revision).toBe(await store.revision())
+    // Asking for the archived set lists it without changing the counts.
+    const all = await store.snapshot(true, 'pinned')
+    expect(all.notes).toHaveLength(2)
+    expect(all.counts).toEqual(snapshot.counts)
+  })
+
+  // Creating a symlink needs extra privileges on Windows; the choice it pins is
+  // platform-independent, so skipping there costs no coverage on CI (Linux).
+  it.skipIf(process.platform === 'win32')('does not treat a symlink as a note', async () => {
+    // `scan()` lists regular files only, and the single-note paths must agree:
+    // following a link would expose a note the wall never shows, and a write
+    // would replace the link with a regular file, diverging from its target.
+    const dir = await notesDir()
+    const target = join(await notesDir(), 'outside.md')
+    await writeFile(target, 'linked body', 'utf8')
+    await symlink(target, join(dir, 'linked.md'))
+    const store = await makeStore({ dir })
+    expect(await store.list()).toHaveLength(0)
+    expect(await store.read('linked')).toBeNull()
+    await expect(store.update('linked', { body: 'x' })).rejects.toMatchObject({ code: 'not-found' })
+    await expect(store.remove(['linked'])).rejects.toMatchObject({ code: 'not-found' })
+    await expect(store.create({ body: 'clobber' }, 'linked')).rejects.toMatchObject({ code: 'duplicate-id' })
+    // The link and its target are both untouched.
+    expect(await readFile(target, 'utf8')).toBe('linked body')
+  })
+
+  it('refuses to delete a directory that carries a note id', async () => {
+    // `rm` without `recursive` throws on a directory, which would abort the batch
+    // AFTER the earlier ids were deleted — a half-applied delete. Validation now
+    // rejects a non-file before anything is removed.
+    const dir = await notesDir()
+    const store = await makeStore({ dir })
+    const note = await store.create({ body: 'real' })
+    await mkdir(join(dir, 'adir.md'), { recursive: true })
+    await expect(store.remove([note.id, 'adir'])).rejects.toMatchObject({ code: 'not-found' })
+    expect((await store.list()).map((entry) => entry.id)).toEqual([note.id])
+  })
+
+  it('picks up an edit made directly to the note file, without a restart', async () => {
+    // Regression: the store used to read the directory once at open() and treat
+    // that in-memory copy as authoritative. A file edited behind its back — by
+    // an editor, the agent's file tools, or another window — stayed invisible,
+    // and the next write through the store could revert it, until a restart.
+    const dir = await notesDir()
+    const store = await makeStore({ dir })
+    const note = await store.create({ body: 'old body', title: 'old title' })
+    const before = await store.revision()
+    // Write the whole file the way a text editor would, through the normal
+    // frontmatter serializer.
+    await writeFile(join(dir, fileNameOf(note.id)), serializeNoteFile({ ...note, title: '外部新标题', body: '外部新正文' }), 'utf8')
+    expect((await store.read(note.id))?.title).toBe('外部新标题')
+    expect((await store.read(note.id))?.body).toBe('外部新正文')
+    expect((await store.list())[0]?.title).toBe('外部新标题')
+    expect(await store.revision()).not.toBe(before)
+    // A later patch must build on that edit, not overwrite it with a stale copy.
+    const patched = await store.update(note.id, { pinned: true })
+    expect(patched.title).toBe('外部新标题')
+    expect(patched.body).toBe('外部新正文')
+    expect((await store.read(note.id))?.title).toBe('外部新标题')
+  })
+
+  it('sees a note file that appears after the store is open', async () => {
+    const dir = await notesDir()
+    const store = await makeStore({ dir })
+    expect(await store.list()).toHaveLength(0)
+    await writeFile(join(dir, 'later.md'), 'written while the plugin was running\n', 'utf8')
+    expect((await store.list()).map((entry) => entry.id)).toEqual(['later'])
+    expect((await store.read('later'))?.body).toBe('written while the plugin was running\n')
+  })
+
+  it('does not keep a copy of a note once its file is gone', async () => {
+    // The guard against quietly reintroducing an in-memory cache: if a note the
+    // store just wrote still answered after its file was deleted, something is
+    // keeping the body alive (and hiding deletions made outside the store).
+    const dir = await notesDir()
+    const store = await makeStore({ dir })
+    const note = await store.create({ body: 'kept in memory?' })
+    await rm(join(dir, fileNameOf(note.id)))
+    expect(await store.read(note.id)).toBeNull()
+    expect(await store.list()).toHaveLength(0)
+    expect(await store.counts()).toEqual({ total: 0, live: 0, archived: 0 })
   })
 
   it('enforces the configured note cap on live notes only', async () => {
@@ -288,7 +389,7 @@ describe('sticky-wall store', () => {
     expect(same.updatedAt).toBe(updated.updatedAt)
     // And the patch is on disk, not just in memory.
     const reopened = await makeStore({ dir: store.notesDir })
-    expect(reopened.read(note.id)?.body).toBe('second')
+    expect((await reopened.read(note.id))?.body).toBe('second')
   })
 
   it('allows an update to save an empty body', async () => {
@@ -301,7 +402,7 @@ describe('sticky-wall store', () => {
     expect(cleared.body).toBe('')
     expect(cleared.title).toBe('Keep')
     const reopened = await makeStore({ dir: store.notesDir })
-    expect(reopened.read(note.id)?.body).toBe('')
+    expect((await reopened.read(note.id))?.body).toBe('')
     // Creating a note out of nothing is still refused.
     await expect(store.create({ body: '' })).rejects.toMatchObject({ code: 'empty-body' })
   })
@@ -319,7 +420,7 @@ describe('sticky-wall store', () => {
     await store.create({ body: 'second' })
     // `first` is valid, `nope` is not: nothing may be written.
     await expect(store.setArchived([first.id, 'nope'], true)).rejects.toMatchObject({ code: 'not-found' })
-    expect(store.list(true).every((note) => note.archived === false)).toBe(true)
+    expect((await store.list(true)).every((note) => note.archived === false)).toBe(true)
     // Nothing reached the disk either.
     const onDisk = await Promise.all(
       (await mdFiles(store.notesDir)).map(async (name) => (await readFile(join(store.notesDir, name), 'utf8')).includes('archived: true')),
@@ -336,9 +437,9 @@ describe('sticky-wall store', () => {
     await store.create({ body: 'filler' })
     await expect(store.setArchived([archived.id], false)).rejects.toMatchObject({ code: 'wall-full' })
     await expect(store.update(archived.id, { archived: false })).rejects.toMatchObject({ code: 'wall-full' })
-    expect(store.list(true).filter((note) => !note.archived)).toHaveLength(2)
-    expect(store.list(true).find((note) => note.id === archived.id)?.archived).toBe(true)
-    expect(store.list().some((note) => note.id === keep.id)).toBe(true)
+    expect((await store.list(true)).filter((note) => !note.archived)).toHaveLength(2)
+    expect((await store.list(true)).find((note) => note.id === archived.id)?.archived).toBe(true)
+    expect((await store.list()).some((note) => note.id === keep.id)).toBe(true)
   })
 
   it('serializes concurrent creates at the cap boundary', async () => {
@@ -347,7 +448,7 @@ describe('sticky-wall store', () => {
     const results = await Promise.allSettled([store.create({ body: 'a' }), store.create({ body: 'b' })])
     const fulfilled = results.filter((result) => result.status === 'fulfilled')
     expect(fulfilled).toHaveLength(1)
-    expect(store.list()).toHaveLength(2)
+    expect((await store.list())).toHaveLength(2)
     // The check-then-write pair is one step, so the rejected write left no file.
     expect(await mdFiles(store.notesDir)).toHaveLength(2)
   })
@@ -357,7 +458,7 @@ describe('sticky-wall store', () => {
     const first = await store.create({ body: 'first' })
     const second = await store.create({ body: 'second' })
     await expect(store.remove([first.id, 'nope'])).rejects.toMatchObject({ code: 'not-found' })
-    expect(store.list().map((note) => note.id).sort()).toEqual([first.id, second.id].sort())
+    expect((await store.list()).map((note) => note.id).sort()).toEqual([first.id, second.id].sort())
     expect(await mdFiles(store.notesDir)).toEqual([fileNameOf(first.id), fileNameOf(second.id)].sort())
   })
 
@@ -382,13 +483,13 @@ describe('sticky-wall store', () => {
     const gone = await store.create({ body: 'gone' })
     const archived = await store.setArchived([gone.id], true)
     expect(archived).toHaveLength(1)
-    expect(store.list()).toHaveLength(1)
-    expect(store.list(true)).toHaveLength(2)
+    expect((await store.list())).toHaveLength(1)
+    expect((await store.list(true))).toHaveLength(2)
     const restored = await store.setArchived([gone.id], false)
     expect(restored[0]?.archived).toBe(false)
     await store.setArchived([gone.id], true)
     await expect(store.clearArchived()).resolves.toEqual([gone.id])
-    expect(store.list(true).map((note) => note.id)).toEqual([keep.id])
+    expect((await store.list(true)).map((note) => note.id)).toEqual([keep.id])
     // Clearing archived notes removes their files, not just their records.
     expect(await mdFiles(store.notesDir)).toEqual([fileNameOf(keep.id)])
   })
@@ -398,7 +499,7 @@ describe('sticky-wall store', () => {
     const first = await store.create({ body: 'a' })
     const second = await store.create({ body: 'b' })
     await expect(store.remove([first.id, second.id])).resolves.toEqual([first.id, second.id])
-    expect(store.list()).toHaveLength(0)
+    expect((await store.list())).toHaveLength(0)
     await expect(store.remove([])).rejects.toMatchObject({ code: 'invalid-ids' })
     await expect(store.remove(Array.from({ length: LIMITS.bulk + 1 }, (_, index) => `id-${index}`))).rejects.toMatchObject({ code: 'too-many-ids' })
   })
@@ -410,13 +511,13 @@ describe('sticky-wall store', () => {
     const pinned = await store.create({ body: 'pinned', pinned: true })
     // The stepping clock makes `pinned` the newest, so pinned-first is the only
     // thing separating it from the creation order.
-    expect(store.list(false, 'created').map((note) => note.id)).toEqual([pinned.id, newer.id, older.id])
-    expect(store.list(false, 'updated').map((note) => note.id)).toEqual([pinned.id, newer.id, older.id])
+    expect((await store.list(false, 'created')).map((note) => note.id)).toEqual([pinned.id, newer.id, older.id])
+    expect((await store.list(false, 'updated')).map((note) => note.id)).toEqual([pinned.id, newer.id, older.id])
   })
 
   it('seeds one welcome note only on a brand-new wall', async () => {
     const seeded = await makeStore({ seed: true })
-    const welcome = seeded.list()
+    const welcome = (await seeded.list())
     expect(welcome).toHaveLength(1)
     expect(welcome[0]?.pinned).toBe(true)
     // The seed is a real note file like any other, but its id is a fresh UUID:
@@ -430,7 +531,7 @@ describe('sticky-wall store', () => {
     const store = await makeStore({ dir })
     await store.create({ body: 'mine' })
     const reopened = await makeStore({ dir, seed: true })
-    expect(reopened.list()).toHaveLength(1)
+    expect((await reopened.list())).toHaveLength(1)
   })
 
   it('moves a card without touching its content timestamp', async () => {
@@ -447,7 +548,7 @@ describe('sticky-wall store', () => {
     expect(moved.updatedAt).toBe(note.updatedAt)
     // The placement is on disk, so a reopen shows the same arrangement.
     const reopened = await makeStore({ dir: store.notesDir })
-    expect(reopened.read(note.id)?.layout).toEqual({ x: 120, y: 64, rotate: 3, width: 'lg' })
+    expect((await reopened.read(note.id))?.layout).toEqual({ x: 120, y: 64, rotate: 3, width: 'lg' })
   })
 
   it('places a new note in a free gap instead of leaving its layout null', async () => {
@@ -493,8 +594,9 @@ describe('sticky-wall store', () => {
     expect(moved.layout?.y).toBe(-LAYOUT_LIMITS.coord)
     expect(moved.layout?.rotate).toBe(LAYOUT_LIMITS.rotate)
     // The same placement again returns the stored record instead of rewriting.
+    // It is re-read from disk, so it is equal, not the same object.
     const again = await store.move(note.id, moved.layout!)
-    expect(again).toBe(moved)
+    expect(again).toEqual(moved)
   })
 
   it('rejects a move for a missing note and a non-numeric placement', async () => {
@@ -510,15 +612,15 @@ describe('sticky-wall store', () => {
     expect(note.layout).toEqual({ x: 40, y: 50, rotate: -2, width: 'sm' })
   })
 
-  it('refuses to create over a note file the loader skipped', async () => {
-    // A note file too large to load is absent from the cache but present on
-    // disk. Creating a note with that id would rename straight over it and
-    // destroy a file the user still has.
+  it('refuses to create over a note file the reader skipped', async () => {
+    // A note file too large to read is not a note the wall can show, but it is
+    // very much present on disk. Creating a note with that id would rename
+    // straight over it and destroy a file the user still has.
     const dir = await notesDir()
     const store = await makeStore({ dir })
     await writeFile(join(dir, 'oversized.md'), Buffer.alloc(LIMITS.fileBytes + 1, 97))
     const reopened = await makeStore({ dir })
-    expect(reopened.read('oversized')).toBeNull()
+    expect((await reopened.read('oversized'))).toBeNull()
     await expect(reopened.create({ body: 'clobber' }, 'oversized')).rejects.toMatchObject({ code: 'duplicate-id' })
     // The original file is still the original file.
     expect((await stat(join(dir, 'oversized.md'))).size).toBe(LIMITS.fileBytes + 1)
@@ -529,7 +631,7 @@ describe('sticky-wall store', () => {
     const note = await store.create({ body: 'original' }, 'fixed-id')
     expect(note.id).toBe('fixed-id')
     await expect(store.create({ body: 'impostor' }, 'fixed-id')).rejects.toMatchObject({ code: 'duplicate-id' })
-    expect(store.read('fixed-id')?.body).toBe('original')
+    expect((await store.read('fixed-id'))?.body).toBe('original')
   })
 
   it('tidies every card into a non-overlapping arrangement and only reports real moves', async () => {
@@ -537,7 +639,7 @@ describe('sticky-wall store', () => {
     for (let index = 0; index < 6; index += 1) await store.create({ body: `note ${index}` })
     const changed = await store.arrange()
     expect(changed.length).toBeGreaterThan(0)
-    const placed = store.list()
+    const placed = (await store.list())
     for (const note of placed) {
       expect(note.layout).not.toBeNull()
       expect(note.layout?.width).toMatch(/^(sm|md|lg)$/)
@@ -558,7 +660,7 @@ describe('sticky-wall store', () => {
     await store.move(archived.id, { x: 900, y: 900, rotate: 0, width: 'md' })
     await store.setArchived([archived.id], true)
     await store.arrange()
-    const all = store.list(true)
+    const all = (await store.list(true))
     expect(all).toHaveLength(2)
     const archivedAfter = all.find((note) => note.id === archived.id)!
     // The archived card was repacked instead of staying at its dragged corner.
@@ -573,16 +675,16 @@ describe('sticky-wall store', () => {
     const store = await makeStore()
     const note = await store.create({ body: 'note' })
     await store.move(note.id, { x: 500, y: 500, rotate: 0, width: 'md' })
-    const before = store.list()[0]!
+    const before = (await store.list())[0]!
     await store.arrange()
-    const after = store.list()[0]!
+    const after = (await store.list())[0]!
     expect(after.updatedAt).toBe(before.updatedAt)
     expect(after.layout).not.toEqual(before.layout)
   })
 
   it('keeps the seeded welcome note placed so a new wall is immediately draggable', async () => {
     const store = await makeStore({ seed: true })
-    const welcome = store.list()[0]!
+    const welcome = (await store.list())[0]!
     expect(welcome.layout).not.toBeNull()
     expect(welcome.layout?.width).toBe('md')
   })
@@ -619,15 +721,15 @@ describe('sticky-wall store', () => {
     const archivedA = await store.create({ body: 'archived a' })
     const archivedB = await store.create({ body: 'archived b' })
     await store.setArchived([archivedA.id, archivedB.id], true)
-    expect(store.list().length).toBe(1)
-    expect(store.list(true).length).toBe(3)
-    expect(store.counts()).toEqual({ total: 3, live: 1, archived: 2 })
+    expect((await store.list()).length).toBe(1)
+    expect((await store.list(true)).length).toBe(3)
+    expect((await store.counts())).toEqual({ total: 3, live: 1, archived: 2 })
     // Restoring moves one back across the line without changing the total.
     await store.setArchived([archivedB.id], false)
-    expect(store.counts()).toEqual({ total: 3, live: 2, archived: 1 })
+    expect((await store.counts())).toEqual({ total: 3, live: 2, archived: 1 })
     // Deleting an archived note lowers both the total and the archive count.
     await store.remove([archivedA.id])
-    expect(store.counts()).toEqual({ total: 2, live: 2, archived: 0 })
+    expect((await store.counts())).toEqual({ total: 2, live: 2, archived: 0 })
     expect(live.id).toBeDefined()
   })
 
@@ -636,7 +738,7 @@ describe('sticky-wall store', () => {
     await store.create({ body: 'a' })
     const archived = await store.create({ body: 'b' })
     await store.setArchived([archived.id], true)
-    const summary = store.summary(500)
+    const summary = (await store.summary(500))
     expect(summary.total).toBe(2)
     expect(summary.archived).toBe(1)
     // Far beyond the documented agent limit, the summary still returns the cap.
@@ -648,7 +750,7 @@ describe('sticky-wall store', () => {
     await store.create({ body: 'x' })
     await store.close()
     await expect(store.create({ body: 'y' })).rejects.toMatchObject({ code: 'closed' })
-    expect(() => store.list()).toThrow(/shutting down/)
+    await expect(store.list()).rejects.toThrow(/shutting down/)
     // Closing twice is safe: the Fiber's dispose may run after a failed open.
     await expect(store.close()).resolves.toBeUndefined()
   })
@@ -699,7 +801,7 @@ describe('sticky-wall store frontmatter safety', () => {
     const prose = '---\n# My notes\n\nShopping list\n\n---\n\nmilk'
     await writeFile(join(dir, 'notes.md'), prose, 'utf8')
     const store = await makeStore({ dir })
-    const note = store.read('notes')
+    const note = (await store.read('notes'))
     expect(note?.body).toBe(prose)
     expect(note?.body).toContain('Shopping list')
     // And a write must not eat it either.
@@ -715,7 +817,7 @@ describe('sticky-wall store frontmatter safety', () => {
     const source = '---\nid: n1\ndue: "2026-05-01"\n---\n\nbody text\n'
     await writeFile(join(dir, 'n1.md'), source, 'utf8')
     let store = await makeStore({ dir })
-    expect(store.read('n1')?.extra).toEqual({ due: '2026-05-01' })
+    expect((await store.read('n1'))?.extra).toEqual({ due: '2026-05-01' })
     // The first save adds the metadata the hand-written file did not carry, so the
     // stability check starts from the second cycle.
     let previous = 0
@@ -731,7 +833,7 @@ describe('sticky-wall store frontmatter safety', () => {
       previous = next.length
       store = await makeStore({ dir })
     }
-    expect(store.read('n1')?.extra).toEqual({ due: '2026-05-01' })
+    expect((await store.read('n1'))?.extra).toEqual({ due: '2026-05-01' })
   })
 
   it('quotes an unknown value that contains a newline', async () => {
@@ -743,7 +845,7 @@ describe('sticky-wall store frontmatter safety', () => {
     const file = join(dir, fileNameOf(note.id))
     await writeFile(file, '---\nid: ' + note.id + '\nnote: "line one\\nline two"\n---\n\nbody\n', 'utf8')
     const reloaded = await makeStore({ dir })
-    const parsed = reloaded.read(note.id)
+    const parsed = (await reloaded.read(note.id))
     expect(parsed?.extra?.note).toBe('line one\nline two')
     await reloaded.update(note.id, { title: 'renamed' })
     const after = await readFile(file, 'utf8')
@@ -762,7 +864,7 @@ describe('sticky-wall store body limit', () => {
     const file = `---\nid: "big"\nschema: 1\n---\n\n${body}\n`
     await writeFile(join(dir, 'big.md'), file, 'utf8')
     const store = await makeStore({ dir })
-    const note = store.list(true, 'pinned').find((entry) => entry.id === 'big')
+    const note = (await store.list(true, 'pinned')).find((entry) => entry.id === 'big')
     expect(note).toBeDefined()
     // Loaded, and flagged so the card can say something is off.
     // The parsed body keeps the file's trailing newline, so the length is the

@@ -11,6 +11,7 @@
  * `{ type: 'server-response', rpcId, result: { ok: true, value } | { ok: false, error } }`
  * out. A non-owner Peer is rejected by Connection before this handler runs.
  */
+import { type StoreSnapshot } from './store.js';
 import { type CentreReserve, type Note, type NoteInput, type NoteLayout, type NotePatch, type NoteSort, type WallResult } from './types.js';
 /** Path of the exact route, under the shared `/api` channel. */
 export declare const EXECUTE_PATH = "/api/skillre-sticky-wall/execute";
@@ -29,21 +30,23 @@ export interface HostConnection {
 }
 /** The store operations the route dispatches onto. */
 export interface WallActions {
-    list(includeArchived?: boolean, sort?: NoteSort): Note[];
     /**
-     * The wall's real composition, counted over every stored note.
+     * The notes the caller asked for, the wall's real composition and the
+     * directory fingerprint they were read at.
      *
-     * Separate from {@link WallActions.list} on purpose: `list` returns only what
-     * the caller asked for, so a count derived from it describes the request
-     * rather than the wall.
+     * One call, not three, because every read now goes to disk: splitting this
+     * into `list()` + `counts()` + `revision()` would read and parse every note
+     * file once per number. `counts` is still counted over EVERY stored note, so
+     * a count taken from the filtered `notes` array is never substituted.
      */
-    counts(): {
-        total: number;
-        live: number;
-        archived: number;
-    };
-    /** The Host's current change counter, for the Client's cheap poll. */
-    revisionOf(): number;
+    snapshot(includeArchived?: boolean, sort?: NoteSort): Promise<StoreSnapshot>;
+    /**
+     * The Host's directory fingerprint, for the Client's cheap poll.
+     *
+     * Async because it stats the real directory: an edit made outside the store
+     * (by an editor, a file tool or another window) must change this number.
+     */
+    revisionOf(): Promise<number>;
     /** Absolute directory the notes live in. */
     readonly notesDir: string;
     create(input: NoteInput, id?: string, options?: {

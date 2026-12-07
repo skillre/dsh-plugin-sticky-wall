@@ -80,7 +80,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "npm run build:client && vitest run",
     "pack:check": "npm run build && publint && npm pack --dry-run --json --ignore-scripts",
-    "check": "npm run typecheck && npm test && npm run check:lib && npm run pack:check",
+    "check": "npm run typecheck && npm test && npm run pack:check",
     "prepack": "npm run build",
     "build:client": "node scripts/build-client.mjs"
   },

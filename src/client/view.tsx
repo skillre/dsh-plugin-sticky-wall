@@ -752,7 +752,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    * {@link mutate}).
    */
   const queue = useRef<Promise<void>>(Promise.resolve())
-  /** The Host's change counter as last observed, for the background refresh. */
+  /** The Host's directory fingerprint as last observed, for the background refresh. */
   const revision = useRef(0)
   /**
    * Whether the composer sheet is mounted right now.
@@ -920,7 +920,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    * reconcile after a mutation passes false so a successful refetch does not
    * erase the error that mutation just reported.
    */
-  const reload = useMemo(() => async (options: { includeArchived: boolean; sort: Sort; clearError?: boolean }): Promise<void> => {
+  const reload = useMemo(() => async (options: { includeArchived: boolean; sort: Sort; clearError?: boolean }): Promise<boolean> => {
     const seq = ++sequence.current
     setLoading(true)
     try {
@@ -933,12 +933,18 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         setCounts(snapshot.counts)
         // Remember what the Host said, so the background poll can tell "nothing
         // changed" from "something changed" without refetching the whole wall.
+        // It is recorded HERE, from the very read that was rendered: recording it
+        // before the reload succeeds would make a failed background refresh look
+        // like "already up to date" and skip the retry.
         if (snapshot.revision > 0) revision.current = snapshot.revision
         if (snapshot.notesDir !== '') setNotesDir(snapshot.notesDir)
         if (options.clearError !== false) setError('')
+        return true
       }
+      return false
     } catch (cause) {
       if (alive.current && seq === sequence.current && !life.current.signal.aborted) setError(errorText(cause, t))
+      return false
     } finally {
       if (alive.current && seq === sequence.current) setLoading(false)
     }
@@ -986,10 +992,14 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       try {
         const next = await api.revision(life.current.signal)
         if (!alive.current) return
-        // `-1` means the Host could not answer with a counter; refetching is the
-        // safe interpretation, but only when nothing else is happening.
+        // `-1` means the Host could not answer with a fingerprint; refetching is
+        // the safe interpretation, but only when nothing else is happening.
+        //
+        // The new value is NOT stored here. `reload` records the revision of the
+        // snapshot it actually rendered, so a failed background refresh leaves the
+        // old value in place and the next trigger retries instead of treating the
+        // wall as up to date.
         if (next === -1 || next !== revision.current) {
-          if (next !== -1) revision.current = next
           await reload({ includeArchived, sort, clearError: false })
         }
       } catch {

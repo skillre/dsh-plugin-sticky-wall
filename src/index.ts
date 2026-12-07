@@ -1,11 +1,12 @@
 /**
  * Host entry of the sticky wall.
  *
- * Ownership split: this half owns durable notes (storage domain) and the
- * Connection route the Client renders from; the Client half owns only view
- * state. Everything registered here — the domain handle, the exact Fetch
- * route, and the optional agent tool — belongs to this plugin's Fiber, so
- * stopping or updating the row releases all three with no residue.
+ * Ownership split: this half owns the durable notes (one `.md` file per note on
+ * disk) and the Connection route the Client renders from; the Client half owns
+ * only view state. Everything registered here — the optional domain migration,
+ * the exact Fetch route, and the optional agent tool — belongs to this
+ * plugin's Fiber, so stopping or updating the row releases all of them with no
+ * residue.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -307,13 +308,13 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
             // `includeArchived` was declared but ignored: `summary()` always read
             // every note, so the tool's own description was false. Filter here so
             // the flag means what it says.
-            const summary = store.summary(typeof args.limit === 'number' ? args.limit : 20)
+            const summary = await store.summary(typeof args.limit === 'number' ? args.limit : 20)
             const notes = args.includeArchived === true ? summary.notes : summary.notes.filter((note) => !note.archived)
             return { action: 'list', ...summary, notes, archived: summary.archived, total: summary.total }
           }
           case 'read': {
             const id = String(args.id ?? '')
-            const note = store.read(id)
+            const note = await store.read(id)
             if (note === null) throw new Error(`No note with id ${JSON.stringify(id)}.`)
             return { action: 'read', note, path: store.pathOf(id) }
           }
@@ -345,7 +346,7 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
             }
           case 'move': {
             const id = String(args.id ?? '')
-            const current = store.read(id)
+            const current = await store.read(id)
             if (current === null) throw new Error(`No note with id ${JSON.stringify(id)}.`)
             // A move keeps whatever the caller did not restate, so positioning a
             // card does not silently change its size or straighten its tilt.
@@ -416,9 +417,8 @@ export function apply(ctx: Context, rawConfig: Partial<WallConfig> = {}): void {
         createExecuteRoute(async () => {
           const store = await ready
           return {
-            list: (includeArchived, sort) => store.list(includeArchived, sort),
-            counts: () => store.counts(),
-            revisionOf: () => store.revision,
+            snapshot: (includeArchived, sort) => store.snapshot(includeArchived, sort),
+            revisionOf: () => store.revision(),
             notesDir: store.notesDir,
             create: (input, id, options) => store.create(input, id, options),
             update: (id, patch) => store.update(id, patch as Parameters<StickyWallStore['update']>[1]),

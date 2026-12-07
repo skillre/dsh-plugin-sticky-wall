@@ -15,20 +15,26 @@ const store = {
   notes: new Map<string, Note>(),
   /** Absolute directory the notes would live in; the route echoes it back. */
   notesDir: '/tmp/notes',
-  /** The Host's change counter, echoed on `list` and answered by `revision`. */
+  /** The Host's directory fingerprint, echoed on `list` and answered by `revision`. */
   revision: 7,
-  revisionOf: () => store.revision,
-  list: (includeArchived = false) => [...store.notes.values()].filter((note) => includeArchived || !note.archived),
+  async revisionOf() {
+    return store.revision
+  },
   /**
-   * Counted over the WHOLE map, not over `list`'s projection.
+   * One read: the requested notes, the whole-map counts and the revision.
    *
+   * The counts are taken over the WHOLE map, not over the filtered projection.
    * This mirrors the store: the double must not be more convenient than the real
    * thing, or a bug in "count what the caller asked for" would pass here.
    */
-  counts: () => {
+  async snapshot(includeArchived = false) {
     const all = [...store.notes.values()]
     const archived = all.filter((note) => note.archived).length
-    return { total: all.length, live: all.length - archived, archived }
+    return {
+      notes: all.filter((note) => includeArchived || !note.archived),
+      counts: { total: all.length, live: all.length - archived, archived },
+      revision: store.revision,
+    }
   },
   async create(input: { body: string }, _id?: string, options?: { centreReserve?: { halfWidth: number; halfHeight: number } }) {
     store.lastCreateOptions = options
@@ -124,12 +130,14 @@ describe('sticky-wall transport', () => {
     })
     const route = createExecuteRoute(actions)
     const document = await body(await route.fetch(request({ action: 'list' })))
-    const result = document.result as { ok: boolean; value: { notes: Note[]; counts: { total: number; live: number; archived: number } } }
+    const result = document.result as { ok: boolean; value: { notes: Note[]; counts: { total: number; live: number; archived: number }; revision: number } }
     expect(result.ok).toBe(true)
     // The projection really did drop the archived note...
     expect(result.value.notes.map((note) => note.id)).toEqual(['live'])
     // ...while the counts still describe the wall.
     expect(result.value.counts).toEqual({ total: 2, live: 1, archived: 1 })
+    // The revision comes from the same read as the notes and counts.
+    expect(result.value.revision).toBe(7)
     store.notes.clear()
   })
 

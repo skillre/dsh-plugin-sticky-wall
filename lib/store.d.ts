@@ -10,20 +10,37 @@
  * body being the note text itself. That shape is why this store looks the way it
  * does:
  *
- * - **Reads are synchronous.** Every note is loaded once at `open()` into the
- *   in-memory map, which stays the AUTHORITATIVE cache. The wall polls with the
- *   cheap `revision` call, so a read must never touch the disk.
- * - **Writes go to disk FIRST, then to the cache.** A resolved mutation means
- *   the bytes are on disk; the cache can never run ahead of the file, and a
- *   failed write leaves the previous state intact.
+ * - **The directory is the only source of truth.** There is no note cache: every
+ *   read — the wall snapshot, one note, the counts, the poll — goes to the files
+ *   on disk. A note edited in an external editor, by another tool, or by a second
+ *   DSH window is therefore visible on the very next read. The previous build
+ *   loaded the directory once at `open()` and served an authoritative in-memory
+ *   copy, so a file changed behind its back stayed invisible until a restart —
+ *   the bug that made a hand-edited title appear to be lost.
+ * - **Reads are transient.** A read parses the files it needs and retains
+ *   nothing: a wall of hundreds of notes no longer pins every body in the Host
+ *   process for the plugin's lifetime. The poll (`revision`) only stats the
+ *   directory — it never reads a body.
+ * - **Writes go to disk atomically.** A mutation reads the note it is about to
+ *   change from disk first, so it applies OVER an external edit instead of
+ *   rewriting a stale copy. The bytes then go to a sibling temp file that is
+ *   `rename`d over the target: within one directory that is atomic, so a reader —
+ *   or a crash — sees either the old note or the new one, never a half-written
+ *   file.
  * - **Every mutation is serialised** on one chain, so a check-then-write pair —
  *   the `maxNotes` count followed by the write — cannot interleave with another
- *   request. The filesystem gives us no such guarantee on its own.
+ *   request. This does not make cross-PROCESS writes safe: two DSH instances on
+ *   one directory are still last-writer-wins per note (see README).
  * - **One unreadable file never takes the wall down.** A file that is too large,
  *   misnamed or carries a broken frontmatter block is skipped, or degraded to a
  *   note with `metaError`, but never thrown away.
+ *
+ * The revision is consequently a FINGERPRINT of the directory — each note file's
+ * name, size and timestamps — not a write counter. It changes when a file is
+ * written, edited, renamed or removed, whether through this store or not; the
+ * Client only needs to know "is this the same wall I already have?".
  */
-import { type CentreReserve, type Note, type NoteInput, type NoteLayout, type NotePatch } from './types.js';
+import { type CentreReserve, type Note, type NoteInput, type NoteLayout, type NotePatch, type NoteSort, type WallCounts } from './types.js';
 /** Failure carrying a stable code the transport maps onto the RPC envelope. */
 export declare class WallError extends Error {
     readonly code: string;
@@ -82,46 +99,64 @@ export interface StoreOptions {
     /** Sink for non-fatal problems (an oversized or unreadable note file). */
     log?: ((message: string) => void) | undefined;
 }
+/**
+ * The projection a read returns: the notes the caller asked for, the whole-wall
+ * counts, and the directory fingerprint they were read at.
+ *
+ * `counts` is computed over EVERY note, not over `notes`: the default snapshot
+ * omits archived notes, so a count derived from the returned array would always
+ * report zero archived.
+ */
+export interface StoreSnapshot {
+    notes: Note[];
+    counts: WallCounts;
+    revision: number;
+}
 /** The store facade the Host endpoint and the agent tool share. */
 export declare class StickyWallStore {
     /** Absolute directory the notes live in. */
     readonly notesDir: string;
-    private readonly notes;
     private readonly maxNotes;
     private readonly now;
     private readonly log;
-    /** Backing counter for {@link revision}. */
-    private counter;
     private closed;
+    /** File problems already logged, so a per-request read does not spam the log. */
+    private readonly reported;
     /**
      * Store-level mutation chain.
      *
      * A read-then-write pair (the `maxNotes` check followed by the file write) is
      * two steps, and two concurrent creates at the boundary would both read the
-     * pre-write count and both succeed. Every mutation therefore runs on this
+     * pre-write state and both succeed. Every mutation therefore runs on this
      * chain, so each check and its write are one indivisible step.
+     *
+     * Reads are NOT on the chain: they only observe, and an atomic write means a
+     * reader sees either the old file or the new one.
      */
     private chain;
     private constructor();
     /**
-     * Open the notes directory and load every note.
+     * Open the notes directory.
      *
      * Order matters: the one-time migration runs BEFORE the directory is created,
      * because the migration publishes its result with a single atomic `rename` of
      * a staging directory and would otherwise have to rename over a directory this
-     * method had just made. Once the directory and the cache agree, the store is
-     * usable; every later read is served from memory.
+     * method had just made. Opening loads nothing: the wall is read from disk per
+     * request, and the only directory work this method does is decide whether the
+     * wall is brand new and needs its welcome note.
      */
     static open(options: StoreOptions): Promise<StickyWallStore>;
     /**
-     * Monotonic change counter; bumps once per mutation that actually changed
-     * something.
+     * The directory fingerprint: equal means no note file changed since it was
+     * taken.
      *
-     * The Client cannot be pushed to, so it polls. An unchanged number means the
-     * caller must not touch component state at all — that is what keeps a
-     * background refresh from interrupting someone mid-composition in the editor.
+     * This is the cheap poll behind the Client's background refresh. It stats the
+     * directory and nothing else — no body is read — so a wall nobody touched costs
+     * one listing, and an edit made OUTSIDE this store (an editor, the agent's file
+     * tools, a second window) changes the number and triggers a reload. That is
+     * exactly what the old write-counter revision could never do.
      */
-    get revision(): number;
+    revision(): Promise<number>;
     /**
      * Close the store: drain queued writes, then refuse new ones.
      *
@@ -136,14 +171,41 @@ export declare class StickyWallStore {
     /** Absolute `.md` path for a note id. */
     pathOf(id: string): string;
     /**
-     * Read every note file into the cache.
+     * Report a file problem once per distinct key.
      *
-     * The directory is the source of truth, so this is deliberately forgiving: a
-     * subdirectory, a file that is not named after a valid note id, a file too
-     * large to be a note, or one that cannot be read is skipped with a log line
-     * and the rest of the wall still opens.
+     * Reads happen per request now, so logging every skip would repeat the same
+     * line on every poll. The key is the file name plus what failed, so a genuinely
+     * new problem is still reported.
      */
-    private load;
+    private report;
+    /**
+     * Stat the notes directory into the files a read might use.
+     *
+     * Deliberately forgiving, because the directory is the user's: a subdirectory,
+     * a file that is not named after a valid note id, or one that vanishes or
+     * cannot be stat'ed is skipped and the rest of the wall still reads. No file
+     * content is read here — this is the poll path as well as the first step of a
+     * full read.
+     */
+    private scan;
+    /**
+     * Read and parse one scanned note file; `null` when it cannot be a note.
+     *
+     * The size cap is checked BEFORE the read: the point of it is not to hand a
+     * 200 MB accidental paste to the parser at all.
+     */
+    private readScan;
+    /** Read every scanned file, dropping the ones that cannot be notes. */
+    private readAll;
+    /**
+     * Read one note by id straight from its file.
+     *
+     * A missing file (or an id that cannot be a file name) is `null`, not an
+     * error: the caller decides whether that is a `not-found` or a harmless
+     * "absent". This is also why the id is re-validated here — the agent tool and
+     * the RPC both pass user text through.
+     */
+    private readById;
     /**
      * Persist one note.
      *
@@ -156,46 +218,53 @@ export declare class StickyWallStore {
     private writeNote;
     /** Remove one note file; already gone is not an error. */
     private dropFile;
-    private liveCount;
     /**
      * Reject a write that would take the live (non-archived) note count past
      * `maxNotes`.
      *
      * Every path that can make a note live goes through this — `create`, an
      * `update` that unarchives, and a batch restore — because the documented cap
-     * is an invariant of the wall, not a hint on the create form.
+     * is an invariant of the wall, not a hint on the create form. The caller
+     * passes the notes it just read, so the check costs no extra disk read.
      */
     private assertRoom;
-    /** Write the one-time welcome note on a brand-new wall. */
+    /**
+     * Write the one-time welcome note on a brand-new wall.
+     *
+     * Emptiness is judged by the directory listing, not by parsing every note: the
+     * seed must never write into a directory that already holds note files, even
+     * ones this build cannot parse — that is how the 0.8.0 incident overwrote a
+     * user's recovered wall.
+     */
     private seedWelcomeNote;
-    /** One note by id, or `null` when the wall has no such note. */
-    read(id: string): Note | null;
+    /**
+     * One note by id, or `null` when the wall has no such note.
+     *
+     * Read from disk on every call: a note edited outside the store is returned as
+     * it is now, not as it was when the plugin started.
+     */
+    read(id: string): Promise<Note | null>;
+    /**
+     * Read the wall and the two numbers the Client needs in one pass.
+     *
+     * One directory scan, one parse of each note, one fingerprint: the transport's
+     * `list` must return notes AND whole-wall counts AND the revision they were
+     * read at, and doing that as three separate store calls would read every file
+     * three times.
+     */
+    snapshot(includeArchived?: boolean, sort?: NoteSort): Promise<StoreSnapshot>;
     /** Every stored note, newest-relevant first; archived ones only on request. */
-    list(includeArchived?: boolean, sort?: 'pinned' | 'created' | 'updated'): Note[];
+    list(includeArchived?: boolean, sort?: NoteSort): Promise<Note[]>;
     /**
      * The wall's real composition: how many notes exist, live and archived.
      *
      * This is the ONLY honest source for those numbers. `list` returns a
      * projection — the default call omits archived notes entirely — so a caller
      * counting `archived` out of a `list` result is counting its own filter and
-     * will read zero on a wall that has an archive. Every note in the map is
-     * counted here, archived or not.
+     * will read zero on a wall that has an archive. Every note on disk is counted
+     * here, archived or not.
      */
-    counts(): {
-        total: number;
-        live: number;
-        archived: number;
-    };
-    /**
-     * The snapshot the store's own mutations work from.
-     *
-     * Deliberately does NOT check `closed`: {@link close} drains queued writes
-     * AFTER flipping the flag, so a mutation that was already acknowledged still
-     * has to run to completion — refusing it here would lose a note the caller
-     * was told was saved. It is private for exactly that reason: an outside caller
-     * always goes through {@link list}, which does check.
-     */
-    private gathered;
+    counts(): Promise<WallCounts>;
     /**
      * Create one note from a Client or agent submission.
      *
@@ -262,9 +331,9 @@ export declare class StickyWallStore {
     clearArchived(): Promise<string[]>;
     private clearArchivedNow;
     /** Compact plain-text digest of the wall for the model-facing tool. */
-    summary(limit?: number): {
+    summary(limit?: number): Promise<{
         total: number;
         archived: number;
         notes: Note[];
-    };
+    }>;
 }

@@ -464,14 +464,14 @@ describe('recovery cannot destroy or strand a wall', () => {
     }
 
     const first = await StickyWallStore.open({ notesDir, maxNotes: LIMITS.notes, seedWelcomeNote: true, readLegacy })
-    expect(first.list(true, 'pinned')).toHaveLength(0)
-    first.close()
+    expect((await first.list(true, 'pinned'))).toHaveLength(0)
+    await first.close()
     expect((await readdir(notesDir)).filter((name) => name.endsWith('.md'))).toHaveLength(0)
 
     const second = await StickyWallStore.open({ notesDir, maxNotes: LIMITS.notes, seedWelcomeNote: true, readLegacy })
     expect(calls).toBe(2)
-    expect(second.list(true, 'pinned').map((note) => note.body)).toContain('recovered')
-    second.close()
+    expect((await second.list(true, 'pinned')).map((note) => note.body)).toContain('recovered')
+    await second.close()
   })
 
   it('migrates a wall whose attributes the file format normalizes', async () => {
