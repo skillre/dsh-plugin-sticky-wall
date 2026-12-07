@@ -113,11 +113,14 @@ function snapshot(notes: Note[]): WallSnapshot {
   return {
     notes,
     counts: { total: notes.length, live: notes.length - archived, archived },
+    // The graph is empty in this fixture; association behavior gets its own
+    // store/API suites, and the wall only needs the field to exist.
+    links: [],
     // A real fingerprint is never 0 (the Host folds 0 to 1), so the tests use a
     // positive value: the `snapshot.revision > 0` bookkeeping must be exercised.
     revision: 1,
     notesDir: '/tmp/notes',
-    domain: { name: 'sticky-wall', version: 2 },
+    domain: { name: 'sticky-wall', version: 3 },
   }
 }
 
@@ -166,6 +169,18 @@ function makeApi(overrides: ApiOverrides = {}): ClientApi & { calls: string[]; a
       recorded.push({ method: 'update', args: patch, options: { id } })
       if (overrides.update) return overrides.update(id, patch)
       return makeNote({ id, ...(patch as Partial<Note>) })
+    },
+    async link(from, to, label) {
+      calls.push('link')
+      recorded.push({ method: 'link', args: { from, to, label }, options: undefined })
+      if (overrides.link) return overrides.link(from, to, label)
+      return label === undefined ? { from, to } : { from, to, label }
+    },
+    async unlink(from, to) {
+      calls.push('unlink')
+      recorded.push({ method: 'unlink', args: { from, to }, options: undefined })
+      if (overrides.unlink) return overrides.unlink(from, to)
+      return true
     },
     async archive(ids, archived) {
       calls.push('archive')
@@ -294,7 +309,8 @@ describe('wall page', () => {
           counts: { total: notes.length, live: notes.length, archived: 0 },
           revision,
           notesDir: '/tmp/notes',
-          domain: { name: 'sticky-wall', version: 2 },
+          links: [],
+          domain: { name: 'sticky-wall', version: 3 },
         }
       },
       revision: async () => revision,
@@ -1053,7 +1069,8 @@ describe('view modes and the free canvas', () => {
         counts: { total: 9, live: 1, archived: 8 },
         revision: 1,
         notesDir: '/tmp/notes',
-        domain: { name: 'sticky-wall', version: 2 },
+        links: [],
+        domain: { name: 'sticky-wall', version: 3 },
       }),
     })
     render(<WallPage api={api} locale={locale} t={t} />)
@@ -1073,7 +1090,8 @@ describe('view modes and the free canvas', () => {
         counts: { total: 9, live: 1, archived: 8 },
         revision: 1,
         notesDir: '/tmp/notes',
-        domain: { name: 'sticky-wall', version: 2 },
+        links: [],
+        domain: { name: 'sticky-wall', version: 3 },
       }),
     })
     render(<WallPage api={api} locale={locale} t={t} />)
@@ -1091,7 +1109,8 @@ describe('view modes and the free canvas', () => {
         counts: { total: 3, live: 0, archived: 3 },
         revision: 1,
         notesDir: '/tmp/notes',
-        domain: { name: 'sticky-wall', version: 2 },
+        links: [],
+        domain: { name: 'sticky-wall', version: 3 },
       }),
     })
     render(<WallPage api={api} locale={locale} t={t} />)

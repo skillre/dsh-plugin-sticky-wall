@@ -21,12 +21,15 @@ import {
   SORTS,
   WIDTHS,
   type CentreReserve,
+  type Link,
+  type LinkResult,
   type MutationResult,
   type Note,
   type NoteInput,
   type NoteLayout,
   type NotePatch,
   type NoteSort,
+  type UnlinkResult,
   type WallRequest,
   type WallResult,
 } from './types.js'
@@ -70,6 +73,15 @@ export interface WallActions {
   readonly notesDir: string
   create(input: NoteInput, id?: string, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note>
   update(id: string, patch: NotePatch): Promise<Note>
+  /**
+   * Create (or relabel) one undirected association.
+   *
+   * The pair is unique whichever way round it is written; the store returns the
+   * edge as it now exists, so a Client can reconcile without a second read.
+   */
+  link(from: string, to: string, label?: string): Promise<Link>
+  /** Remove one undirected association; `false` when it was not there. */
+  unlink(from: string, to: string): Promise<boolean>
   setArchived(ids: string[], archived: boolean): Promise<Note[]>
   remove(ids: string[]): Promise<string[]>
   clearArchived(): Promise<string[]>
@@ -168,6 +180,10 @@ const requestSchema = z.discriminatedUnion('action', [
         .strict(),
     })
     .strict(),
+  // A link label is display-only, but it still reaches a JSON file and the SVG
+  // layer: bounded here so an absurd payload never gets that far.
+  z.object({ action: z.literal('link'), from: idSchema, to: idSchema, label: z.string().max(LIMITS.linkLabel).optional() }).strict(),
+  z.object({ action: z.literal('unlink'), from: idSchema, to: idSchema }).strict(),
   z.object({ action: z.literal('archive'), ids: idsSchema, archived: z.boolean() }).strict(),
   z.object({ action: z.literal('delete'), ids: idsSchema }).strict(),
   z.object({ action: z.literal('clear-archived') }).strict(),
@@ -205,9 +221,13 @@ async function dispatch(actions: WallActions, request: WallRequest): Promise<unk
       return {
         notes: snapshot.notes,
         counts: snapshot.counts,
+        // The association graph rides on the same read as the notes: a Client
+        // must never render a wall whose links came from a different moment.
+        links: snapshot.links,
+        ...(snapshot.linksError === undefined ? {} : { linksError: snapshot.linksError }),
         revision: snapshot.revision,
         notesDir: actions.notesDir,
-        domain: { name: 'sticky-wall', version: 2 },
+        domain: { name: 'sticky-wall', version: 3 },
       }
     }
     case 'revision':
@@ -216,6 +236,10 @@ async function dispatch(actions: WallActions, request: WallRequest): Promise<unk
       return { action: 'create', changed: [await actions.create(request.note, undefined, { centreReserve: request.centreReserve })], removed: [] } satisfies MutationResult
     case 'update':
       return { action: 'update', changed: [await actions.update(request.id, request.patch)], removed: [] } satisfies MutationResult
+    case 'link':
+      return { action: 'link', link: await actions.link(request.from, request.to, request.label) } satisfies LinkResult
+    case 'unlink':
+      return { action: 'unlink', removed: await actions.unlink(request.from, request.to) } satisfies UnlinkResult
     case 'archive':
       return { action: 'archive', changed: await actions.setArchived(request.ids, request.archived), removed: [] } satisfies MutationResult
     case 'delete':

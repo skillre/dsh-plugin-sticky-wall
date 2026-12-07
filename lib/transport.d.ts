@@ -12,7 +12,7 @@
  * out. A non-owner Peer is rejected by Connection before this handler runs.
  */
 import { type StoreSnapshot } from './store.js';
-import { type CentreReserve, type Note, type NoteInput, type NoteLayout, type NotePatch, type NoteSort, type WallResult } from './types.js';
+import { type CentreReserve, type Link, type Note, type NoteInput, type NoteLayout, type NotePatch, type NoteSort, type WallResult } from './types.js';
 /** Path of the exact route, under the shared `/api` channel. */
 export declare const EXECUTE_PATH = "/api/skillre-sticky-wall/execute";
 /** One buffered exact Fetch route as the Connection registry accepts it. */
@@ -53,6 +53,15 @@ export interface WallActions {
         centreReserve?: CentreReserve | undefined;
     }): Promise<Note>;
     update(id: string, patch: NotePatch): Promise<Note>;
+    /**
+     * Create (or relabel) one undirected association.
+     *
+     * The pair is unique whichever way round it is written; the store returns the
+     * edge as it now exists, so a Client can reconcile without a second read.
+     */
+    link(from: string, to: string, label?: string): Promise<Link>;
+    /** Remove one undirected association; `false` when it was not there. */
+    unlink(from: string, to: string): Promise<boolean>;
     setArchived(ids: string[], archived: boolean): Promise<Note[]>;
     remove(ids: string[]): Promise<string[]>;
     clearArchived(): Promise<string[]>;

@@ -10,7 +10,7 @@
 
 import type { ClientConnectionLike, RpcResult } from './contracts.js'
 import { ENDPOINT } from '../types.js'
-import type { CentreReserve, MutationResult, Note, NoteInput, NoteLayout, NotePatch, WallCounts, WallRequest, WallSnapshot } from '../types.js'
+import type { CentreReserve, Link, LinkResult, MutationResult, Note, NoteInput, NoteLayout, NotePatch, UnlinkResult, WallCounts, WallRequest, WallSnapshot } from '../types.js'
 
 /** Failure raised by the Host; `code` is stable enough to switch on. */
 export class ActionError extends Error {
@@ -40,6 +40,10 @@ export interface ClientApi {
   revision(signal?: AbortSignal): Promise<number>
   create(input: NoteInput, signal?: AbortSignal, options?: { centreReserve?: CentreReserve | undefined }): Promise<Note>
   update(id: string, patch: NotePatch, signal?: AbortSignal): Promise<Note>
+  /** Relate two notes; idempotent and undirected. */
+  link(from: string, to: string, label?: string, signal?: AbortSignal): Promise<Link>
+  /** Remove the edge between two notes; `false` when it was not there. */
+  unlink(from: string, to: string, signal?: AbortSignal): Promise<boolean>
   archive(ids: string[], archived: boolean, signal?: AbortSignal): Promise<Note[]>
   remove(ids: string[], signal?: AbortSignal): Promise<string[]>
   clearArchived(signal?: AbortSignal): Promise<string[]>
@@ -88,9 +92,16 @@ export function createApi(connection: ClientConnectionLike, lifetime: AbortSigna
       // is normalised into an empty-but-typed snapshot rather than left as
       // `undefined`, so a caller can never crash on `snapshot.notes`.
       const notes = Array.isArray(value?.notes) ? value.notes : []
+      // An older or malformed Host answers without a graph. An empty array plus
+      // no error token is the same thing a wall with no associations looks like,
+      // so the Client degrades to "no lines" instead of failing the whole read.
+      const links = Array.isArray(value?.links) ? value.links : []
+      const linksError = typeof value?.linksError === 'string' && value.linksError !== '' ? value.linksError : undefined
       return {
         notes,
         counts: normalizeCounts(value?.counts, notes),
+        links,
+        ...(linksError === undefined ? {} : { linksError }),
         revision: typeof value?.revision === 'number' ? value.revision : 0,
         notesDir: typeof value?.notesDir === 'string' ? value.notesDir : '',
         domain: value?.domain ?? { name: '', version: 0 },
@@ -118,6 +129,20 @@ export function createApi(connection: ClientConnectionLike, lifetime: AbortSigna
       const note = value?.changed?.[0]
       if (!note) throw new ActionError('invalid-response', 'The Host updated no note.')
       return note
+    },
+    async link(from, to, label, signal) {
+      const value = await call<LinkResult>(
+        label === undefined ? { action: 'link', from, to } : { action: 'link', from, to, label },
+        signal,
+      )
+      const link = value?.link
+      if (!link) throw new ActionError('invalid-response', 'The Host did not return the created link.')
+      return link
+    },
+    async unlink(from, to, signal) {
+      const value = await call<UnlinkResult>({ action: 'unlink', from, to }, signal)
+      if (typeof value?.removed !== 'boolean') throw new ActionError('invalid-response', 'The Host did not report the removed link.')
+      return value.removed
     },
     async archive(ids, archived, signal) {
       const value = await call<MutationResult>({ action: 'archive', ids, archived }, signal)

@@ -456,6 +456,8 @@ export function apply(ctx: Context, rawConfig: Partial<WallConfig> = {}): void {
             notesDir: store.notesDir,
             create: (input, id, options) => store.create(input, id, options),
             update: (id, patch) => store.update(id, patch as Parameters<StickyWallStore['update']>[1]),
+            link: (from, to, label) => store.link(from, to, label),
+            unlink: (from, to) => store.unlink(from, to),
             setArchived: (ids, archived) => store.setArchived(ids, archived),
             remove: (ids) => store.remove(ids),
             clearArchived: () => store.clearArchived(),

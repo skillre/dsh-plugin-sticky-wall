@@ -284,6 +284,24 @@ export interface WallSnapshot {
      */
     counts: WallCounts;
     /**
+     * The wall's association graph, whole and undirected.
+     *
+     * Read from `links.json` beside the notes and pruned by the Host to note ids
+     * that still exist (archived notes included). Edges are wall-level data, not
+     * note fields, so this array is the same for both endpoints of a pair. An
+     * incomplete graph still returns the readable part plus `linksError`; an empty
+     * array is a valid empty wall, not an error.
+     */
+    links: Link[];
+    /**
+     * Stable token for why the association file could not be read completely.
+     *
+     * Present only when the graph above is incomplete. The Client shows a generic
+     * notice and points the user at the Host log; it must never infer semantics
+     * from the specific value.
+     */
+    linksError?: string;
+    /**
      * Fingerprint of the notes directory, read from disk.
      *
      * Not a write counter: it is derived from each note file's name, size and
@@ -335,6 +353,25 @@ export type WallRequest = {
     action: 'update';
     id: string;
     patch: NotePatch;
+}
+/**
+ * Relate two notes.
+ *
+ * The pair is undirected in v1: `link(A, B)` and `link(B, A)` are the same
+ * edge, and the call is idempotent. An optional label is display-only; it is
+ * stored as one trimmed line and never becomes note content.
+ */
+ | {
+    action: 'link';
+    from: string;
+    to: string;
+    label?: string;
+}
+/** Remove the undirected edge between two notes; idempotent. */
+ | {
+    action: 'unlink';
+    from: string;
+    to: string;
 } | {
     action: 'archive';
     ids: string[];
@@ -389,4 +426,14 @@ export interface MutationResult {
     changed: Note[];
     /** Ids the mutation removed. */
     removed: string[];
+}
+/** Result of `link`: the edge as it now exists, label normalized. */
+export interface LinkResult {
+    action: 'link';
+    link: Link;
+}
+/** Result of `unlink`: whether an edge was actually there to remove. */
+export interface UnlinkResult {
+    action: 'unlink';
+    removed: boolean;
 }

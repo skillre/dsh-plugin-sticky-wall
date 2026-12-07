@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { WallError } from '../src/store.js'
 import { createExecuteRoute, EXECUTE_PATH } from '../src/transport.js'
-import { ENDPOINT, LIMITS, type Note } from '../src/types.js'
+import { ENDPOINT, LIMITS, type Link, type Note } from '../src/types.js'
 
 /**
  * Transport contract tests.
@@ -13,6 +13,8 @@ import { ENDPOINT, LIMITS, type Note } from '../src/types.js'
 
 const store = {
   notes: new Map<string, Note>(),
+  /** The graph the snapshot should echo; empty unless a test seeds it. */
+  links: [] as Link[],
   /** Absolute directory the notes would live in; the route echoes it back. */
   notesDir: '/tmp/notes',
   /** The Host's directory fingerprint, echoed on `list` and answered by `revision`. */
@@ -33,9 +35,7 @@ const store = {
     return {
       notes: all.filter((note) => includeArchived || !note.archived),
       counts: { total: all.length, live: all.length - archived, archived },
-      // The wall's association graph; empty until the link actions land on the
-      // wire, but the field is part of the snapshot contract already.
-      links: [],
+      links: store.links,
       revision: store.revision,
     }
   },
@@ -55,6 +55,15 @@ const store = {
     const next = { ...note, ...(patch as Partial<Note>) }
     store.notes.set(id, next)
     return next
+  },
+  async link(from: string, to: string, label?: string) {
+    const link: Link = label === undefined ? { from, to } : { from, to, label }
+    store.lastLink = link
+    return link
+  },
+  async unlink(from: string, to: string) {
+    store.lastUnlink = { from, to }
+    return true
   },
   async setArchived(ids: string[], archived: boolean) {
     return ids.map((id) => ({ ...store.notes.get(id)!, archived }))
@@ -82,6 +91,8 @@ const store = {
   },
   lastCreateOptions: undefined as { centreReserve?: { halfWidth: number; halfHeight: number } } | undefined,
   lastArrangeOptions: undefined as { centreReserve?: { halfWidth: number; halfHeight: number } } | undefined,
+  lastLink: undefined as Link | undefined,
+  lastUnlink: undefined as { from: string; to: string } | undefined,
 }
 
 const actions = async () => store
@@ -108,6 +119,7 @@ describe('sticky-wall transport', () => {
   })
 
   it('answers a list request with a correlated success envelope', async () => {
+    store.links = []
     const route = createExecuteRoute(actions)
     const response = await route.fetch(request({ action: 'list' }))
     expect(response.status).toBe(200)
@@ -116,6 +128,65 @@ describe('sticky-wall transport', () => {
     expect(document.type).toBe('server-response')
     expect(document.rpcId).toBe('rpc-1')
     expect(document.result).toMatchObject({ ok: true })
+    const result = document.result as { ok: true; value: { links: Link[]; domain: { name: string; version: number } } }
+    // The graph rides on the same read as the notes, and the snapshot schema is
+    // version 3 now that it carries one.
+    expect(result.value.links).toEqual([])
+    expect(result.value.domain).toEqual({ name: 'sticky-wall', version: 3 })
+  })
+
+  it('echoes the association graph the snapshot returned', async () => {
+    store.links = [{ from: 'a', to: 'b', label: 'related' }]
+    const route = createExecuteRoute(actions)
+    const document = await body(await route.fetch(request({ action: 'list' })))
+    const result = document.result as { ok: true; value: { links: Link[] } }
+    expect(result.value.links).toEqual([{ from: 'a', to: 'b', label: 'related' }])
+    store.links = []
+  })
+
+  it('creates an association through the exact route', async () => {
+    const route = createExecuteRoute(actions)
+    const document = await body(await route.fetch(request({ action: 'link', from: 'a', to: 'b', label: 'related' })))
+    expect(document.result).toEqual({
+      ok: true,
+      value: { action: 'link', link: { from: 'a', to: 'b', label: 'related' } },
+    })
+    expect(store.lastLink).toEqual({ from: 'a', to: 'b', label: 'related' })
+  })
+
+  it('removes an association through the exact route', async () => {
+    const route = createExecuteRoute(actions)
+    const document = await body(await route.fetch(request({ action: 'unlink', from: 'b', to: 'a' })))
+    expect(document.result).toEqual({ ok: true, value: { action: 'unlink', removed: true } })
+    expect(store.lastUnlink).toEqual({ from: 'b', to: 'a' })
+  })
+
+  it('rejects a link without both endpoints or with an overlong label before dispatch', async () => {
+    const route = createExecuteRoute(actions)
+    store.lastLink = undefined
+    const missing = await body(await route.fetch(request({ action: 'link', from: 'a' })))
+    expect(missing.result).toMatchObject({ ok: false, error: { code: 'sticky-wall/bad-request' } })
+
+    const overlong = await body(await route.fetch(request({ action: 'link', from: 'a', to: 'b', label: 'x'.repeat(LIMITS.linkLabel + 1) })))
+    expect(overlong.result).toMatchObject({ ok: false, error: { code: 'sticky-wall/bad-request' } })
+
+    const unlinkMissing = await body(await route.fetch(request({ action: 'unlink', from: 'a' })))
+    expect(unlinkMissing.result).toMatchObject({ ok: false, error: { code: 'sticky-wall/bad-request' } })
+    // Nothing reached the store.
+    expect(store.lastLink).toBeUndefined()
+  })
+
+  it('maps an association failure onto its stable plugin-owned code', async () => {
+    const failing = async () => ({
+      ...store,
+      async link() { throw new WallError('link-self', 'A note cannot be linked to itself.', { id: 'a' }) },
+    })
+    const route = createExecuteRoute(failing as never)
+    const document = await body(await route.fetch(request({ action: 'link', from: 'a', to: 'a' })))
+    expect(document.result).toMatchObject({
+      ok: false,
+      error: { code: 'sticky-wall/link-self', message: 'A note cannot be linked to itself.', details: { id: 'a' } },
+    })
   })
 
   it('reports the whole-wall counts even when the list excludes archived notes', async () => {
