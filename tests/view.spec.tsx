@@ -2104,6 +2104,20 @@ describe('canvas association layer', () => {
     await waitFor(() => expect(document.querySelector('.skw-links')).toBeNull())
   })
 
+  it('announces the association count in each card name', async () => {
+    const [first, second] = twoNotes()
+    const api = makeApi({
+      list: async () => ({ ...snapshot([first, second]), links: [{ from: first.id, to: second.id }] }),
+    })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+
+    const card = document.querySelector(`.skw-note[data-note-id="${first.id}"]`) as HTMLElement
+    // The degree is part of the accessible name because the visible relation is
+    // an SVG line a screen reader cannot inspect.
+    expect(card.getAttribute('aria-label')).toContain(t('linksCount', { count: 1 }))
+  })
+
   it('fades the layer while a card is dragged, then brings it back on release', async () => {
     const [first, second] = twoNotes()
     const api = makeApi({

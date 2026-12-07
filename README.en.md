@@ -2,13 +2,13 @@
 
 > Status: experimental · for DSH `0.2.2-rc.1`
 
-A sticky-note wall in the DSH left sidebar: capture a passing idea, a piece of temporary work, or a short reminder, and place it on the board **like a real sticky on a desk** — drag it, resize it, tidy the whole wall in one click. Bodies are written in **Markdown** and rendered right on the card. The Host persists both the notes and their placement, and **every note is a real Markdown file**: position and content survive a DSH restart, and you can open, search or back them up in any editor with DSH closed.
+A sticky-note wall in the DSH left sidebar: capture a passing idea, a piece of temporary work, or a short reminder, and place it on the board **like a real sticky on a desk** — drag it, resize it, tidy the whole wall in one click, and **draw a line between related notes**. Bodies are written in **Markdown** and rendered right on the card. The Host persists both the notes and their placement, and **every note is a real Markdown file**: position and content survive a DSH restart, and you can open, search or back them up in any editor with DSH closed.
 
 [中文](README.md)
 
 ## What it solves
 
-Ideas arrive at the busiest moments, and the friction of "open a document, invent a title, pick a folder" is enough to lose them. The sticky wall compresses it into three steps: click the sidebar entry, type one line, press `⌘/Ctrl + Enter`. It is a **scratchpad**, not a knowledge base: no hierarchy, backlinks or rich text — just capture now and find it later.
+Ideas arrive at the busiest moments, and the friction of "open a document, invent a title, pick a folder" is enough to lose them. The sticky wall compresses it into three steps: click the sidebar entry, type one line, press `⌘/Ctrl + Enter`. It is a **scratchpad**, not a knowledge base: no hierarchy, automatic backlinks or rich text — just capture now and find it later. Notes can be related by hand, but that is a visual mark on the canvas, not a backlink system.
 
 Non-goals: task management (no scheduling, assignment or reminders), collaboration, exporting a Markdown knowledge base, or a WYSIWYG rich-text editor (the body stays Markdown source; rendering is a reading view).
 
@@ -23,6 +23,7 @@ Non-goals: task management (no scheduling, assignment or reminders), collaborati
 - **The reserve is a magnetic edge** — dragging a card onto the capture field pushes it to the nearest clear spot instead of letting it cover the input.
 - **One-click tidy** — "Tidy" repacks deterministically and collision-checks every card against the ones already placed, so the same wall always yields the same arrangement and cards never overlap.
 - **Three views** — canvas (default, free placement), grid (responsive masonry for reading long notes) and list (one line per note for finding one by title).
+- **Associations** — drag from a card's edge handle onto another note to create an **undirected relation** (`Shift` + drag a card does the same; clicking the handle opens a searchable "Link a note" picker). Relations are drawn as curves on the canvas. Clicking a card highlights its **one-hop neighbours** and the related edges while the rest fades; clicking blank paper or pressing `Esc` clears it. Clicking an edge selects it, the dock offers **Disconnect**, and `Delete` / `Backspace` also removes it. Relations live in `links.json` beside the notes — wall-level data, never written into a note's body or frontmatter.
 - **Full-window canvas** — the wall fills the entire window: no title row and no toolbar row. Every control lives in one **floating dock** at the bottom.
 - **A compact dock** — only the frequent actions stay in the strip: search, filters, three **icon** view buttons, zoom (`− / percent / +`, where the percentage is itself the reset button), tidy and new. Sort, show-archived and clear-archive moved into a `⋯` overflow menu. The dock is a **single row**, centred, and sizes to the window, so no button spills past the strip it is drawn on.
 - **Camera** — drag empty paper to pan, scroll to pan, `⌘/Ctrl + wheel` to zoom around the pointer (0.35×–2×). Opening the wall and pressing reset both frame the whole wall and centre it. The greeting and the capture field are **page chrome**: they keep their natural size at every zoom level instead of shrinking with the canvas.
@@ -38,24 +39,27 @@ Non-goals: task management (no scheduling, assignment or reminders), collaborati
 - **Saves you can trust** — a failed save shows its error **inside** the editor sheet instead of behind it; an action pressed while another write is in flight is queued rather than silently dropped; leaving with an unsaved draft asks "discard the unsaved content?" first.
 - **Refreshes in the foreground** — the wall re-reads on window focus, on tab visibility, and on a slow poll (and does no work when the revision is unchanged), so a note changed in another window or by the agent shows up on its own.
 - **The disk is the only source of truth** — the Host no longer loads the whole wall into an in-memory cache at startup: every read (list, single note, counts, the poll) goes straight to the `.md` files. A title or body edited in an editor or by the agent's file tools therefore shows up on the next poll without restarting DSH, and the Host process does not pin every note body for hundreds of notes.
-- **Model-visible** — optionally registers a `sticky_wall` tool, so "note that …" creates a real note; `list` scans notes, `read` returns one note's **full text and file path**, `create`/`update` write attributes or text, `move` places a card, `archive`/`delete` change state in batches, and `arrange` tidies the wall. An agent may also edit the backing `.md` with its file tools: since 0.11.0 the plugin registers the notes directory as an extra writable directory for every agent Session, so that edit no longer asks for approval each time (see [Data and permissions](#data-and-permissions)).
+- **Model-visible** — optionally registers a `sticky_wall` tool, so "note that …" creates a real note; `list` scans notes, `read` returns one note's **full text and file path**, `create`/`update` write attributes or text, `move` places a card, `archive`/`delete` change state in batches, `arrange` tidies the wall, and `link`/`unlink` create or remove undirected relations while `links` lists the graph (and `read` returns a note's neighbours). An agent may also edit the backing `.md` with its file tools: since 0.11.0 the plugin registers the notes directory as an extra writable directory for every agent Session, so that edit no longer asks for approval each time (see [Data and permissions](#data-and-permissions)).
 
 ## Data and permissions
 
 | Item | Detail |
 |---|---|
-| Data owner | Host. Notes and canvas placement are written to **real files**: one `.md` per note under `$DSH_HOME/sticky-notes/`, named after the note id (`<id>.md`, a UUID — the seeded welcome note gets a random UUID too and never claims `welcome`). A YAML frontmatter block at the top carries the attributes; everything after it is the body. |
+| Data owner | Host. Notes and canvas placement are written to **real files**: one `.md` per note under `$DSH_HOME/sticky-notes/`, named after the note id (`<id>.md`, a UUID — the seeded welcome note gets a random UUID too and never claims `welcome`). A YAML frontmatter block at the top carries the attributes; everything after it is the body. Relations between notes live in a sibling `links.json`, never in a `.md`. |
 | Data location | Follows `DSH_HOME` by default (falling back to `~/.dsh/sticky-notes`), overridable with `notesDir` as an absolute path or `~/…`. Notes span workspaces — they are personal data on this machine, not part of any project directory. |
 | Network | No external requests. Browser ↔ Host uses the local DSH `/api` channel only. |
-| Filesystem | Only the notes directory itself. A write goes to a sibling temp file and is then `rename`d over the target, so a note is either the old file or the new one — never half-written. |
+| Filesystem | Only the notes directory itself (the note `.md` files and `links.json`). A write goes to a sibling temp file and is then `rename`d over the target, so a note or the relation file is either the old one or the new one — never half-written. |
+| Relations | `links.json`: plain JSON, a wall-level undirected edge list that can be hand-edited, backed up or put in Git. Caps: 2000 edges, 64 per note. A malformed, oversized or newer-version file is fail-soft on read (usable edges still show); a relation write refuses to overwrite it (`links-unreadable`) until it is fixed or removed. |
 | Local preference | The note sheet's size lives in the browser's `localStorage` (key `skillre-sticky-wall.sheet-size`) and holds two numbers, width and height — never note text. It is a convenience only: a corrupt value falls back to the default size, and a browser that refuses the write (private mode, quota) does not stop the sheet from opening or saving. |
 | Secrets | None. |
-| Model-visible | Only when `enableAgentTool` is true (default): the `sticky_wall` tool, whose `read` returns a note's full text and file path. |
+| Model-visible | Only when `enableAgentTool` is true (default): the `sticky_wall` tool, whose `read` returns a note's full text, file path and neighbours, and whose `links` action returns the graph. |
 | Agent write cost | Reading a note needs **no approval at all** (reads are never sandboxed), and neither does writing one: the plugin registers the notes directory as an extra writable directory for **every agent Session** (the Host's `ctx.sandboxPolicy.registerWritableRoot`), so a native `edit`/`write` on a `.md` no longer triggers an escalation prompt under `workspace-write` while everything else stays confined. This needs a DSH whose sandbox policy exposes that registration (verified on 0.2.2-rc.5; an older DSH without it falls back to the prompt); a Session switched to `read-only` stays read-only; on Windows the extra grant applies to file tools only, not to sandboxed processes; the grant is runtime-only, so a new or resumed Session is registered again. |
 
 ### Where the files live
 
 By default that is `$DSH_HOME/sticky-notes/` (`~/.dsh/sticky-notes/` when DSH sets no `DSH_HOME`), and `notesDir` can move it anywhere. Inside, it is one `.md` per note: plain Markdown that any editor can open, that `grep` can search, and that you can put in Git or a backup. The frontmatter block at the top holds the attributes; the rest is the body. After another tool edits a file, the wall picks the change up on window focus or the slow poll; the plugin keeps no cache of note content, so the next read is the file itself. A mangled frontmatter block never drops a note — see [Known limitations](#known-limitations).
+
+Beside the notes sits a `links.json` holding the **undirected associations**. It is plain text as well — hand-editable, backup-friendly, Git-friendly. A broken relation file does not harm the notes: the usable edges still render and the rest is ignored; a relation write refuses to overwrite it until it is fixed or removed.
 
 ### Upgrading from 0.7
 
@@ -163,13 +167,14 @@ The install path was verified end to end: derive the spec from the live index, i
 - **Raw HTML in a body is shown as text** — it is neither executed nor rendered. That is a safety decision, not a bug.
 - Card width has only **three presets** (small/medium/large); there is no arbitrary resize. A drag keeps the card's existing tilt. This is about a **card on the canvas** — the only thing you can size freely is the note sheet.
 - Tidy is O(n) spiral placement plus a spatial-grid collision check; the wall holds at most 400 notes, and a wall larger than the viewport needs panning or zooming out.
-- The canvas is a flat plane: no grouping, layers, connectors or snap alignment, and no rotation gesture beyond the stored tilt.
+- The canvas is a flat plane: no grouping, layers or snap alignment, and no rotation gesture beyond the stored tilt. A connector is a single undirected relation — no arrows, relation types or edge styling; labels exist only as data written by the agent or by hand, and edge selection on the canvas is pointer-driven (keyboard edge selection and view badges are a later step).
+- `links.json` lives next to the notes. If it is malformed, oversized or written by a newer build, reads still return the usable part (or an empty graph) and writes refuse to overwrite it; two DSH instances on one directory are last-writer-wins for it, exactly like whole-file note writes. Deleting a note prunes its relations; archiving keeps them but hides the lines by default, and a filter that hides either endpoint hides the line as well.
 - Auto-framing has a legibility floor (42%): a large wall is centred rather than crammed entirely into view, so panning is expected. The reserved middle is sized for that **framing floor** (42%) rather than for 100%, so at every zoom level tidy keeps cards out of the space the greeting and the capture field occupy; a capture on a panned or zoomed wall avoids wherever the field currently sits. The greeting and the capture field are **page chrome**, so they keep a fixed size instead of scaling with the canvas.
 - Placement is owned by the Host, but two windows open on the same wall each render their own snapshot and do not live-push the other's drags — they do refetch on focus and on the slow poll, so neither stays stale for long.
 - Archived notes do not occupy a `maxNotes` slot, but restoring them does; a restore at the cap is rejected instead of silently overshooting.
 - "Clear archive" is a permanent, irreversible delete.
 - Batch archive/delete is all-or-nothing: one unknown id in the request rejects the whole batch.
-- Files in the notes directory that are not notes (a name that is not a valid `<id>.md`, a subdirectory, a stray `*.md.tmp`) are ignored rather than imported; a temp file stranded by an interrupted write costs a little disk and never becomes a duplicate note.
+- Files in the notes directory other than notes (a name that is not a valid `<id>.md`, a subdirectory, a stray `*.md.tmp`) are ignored rather than imported, with `links.json` as the one intentional exception; a temp file stranded by an interrupted write costs a little disk and never becomes a duplicate note.
 - Verified only against DSH `0.2.2-rc.1`; no other DSH line is claimed.
 
 ## Compatibility

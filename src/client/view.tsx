@@ -611,6 +611,7 @@ const NoteCard = memo(function NoteCard({
   actions,
   arrived = false,
   tone = 'normal',
+  linkCount = 0,
 }: {
   note: Note
   index: number
@@ -622,6 +623,8 @@ const NoteCard = memo(function NoteCard({
   arrived?: boolean
   /** How the card paints relative to the current selection (canvas only). */
   tone?: NoteTone
+  /** Number of associations this note has, surfaced in the accessible name. */
+  linkCount?: number
 }): JSX.Element {
   const layout = layoutOf(note, index)
   /**
@@ -661,7 +664,12 @@ const NoteCard = memo(function NoteCard({
       data-arrived={arrived}
       data-tone={tone}
       style={style}
-      aria-label={note.title || plainTextSummary(note.body, 60)}
+      // The visible relationship is a line, which a screen reader cannot see;
+      // the degree is folded into the card's name so the graph is at least
+      // announced. A keyboard path to the EDGES themselves is a later step.
+      aria-label={linkCount > 0
+        ? `${note.title || plainTextSummary(note.body, 60)}, ${t('linksCount', { count: linkCount })}`
+        : note.title || plainTextSummary(note.body, 60)}
       tabIndex={0}
       onPointerDown={(event) => actions.drag(note, event)}
       onClick={(event) => {
@@ -1407,6 +1415,22 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   }, [visible, stableIndex])
   // Mirrored for the pointer loop, which must not depend on render closures.
   cardBoxesRef.current = cardBoxes
+
+  /**
+   * How many relations each note has, for the accessible card name.
+   *
+   * Deliberately the WHOLE graph, not just visible edges: the number describes
+   * the note, and a screen-reader user should not lose a relation merely because
+   * the archive filter currently hides its other end.
+   */
+  const linkDegrees = useMemo(() => {
+    const degrees = new Map<string, number>()
+    for (const link of links) {
+      degrees.set(link.from, (degrees.get(link.from) ?? 0) + 1)
+      degrees.set(link.to, (degrees.get(link.to) ?? 0) + 1)
+    }
+    return degrees
+  }, [links])
 
   /**
    * The selected note, clamped to what is visible.
@@ -2659,7 +2683,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         ) : view === 'grid' ? (
           <div className="skw-grid">
             {visible.map((note) => (
-              <NoteCard key={note.id} note={note} index={indexOf(note)} surface="grid" t={t} locale={activeLocale} actions={actions} />
+              <NoteCard key={note.id} note={note} index={indexOf(note)} surface="grid" t={t} locale={activeLocale}
+                actions={actions} linkCount={linkDegrees.get(note.id) ?? 0} />
             ))}
             {visible.length === 0 && <p className="skw-list-empty">{emptyCopy}</p>}
           </div>
@@ -2698,7 +2723,8 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
               />
               {visible.map((note) => (
                 <NoteCard key={note.id} note={note} index={indexOf(note)} surface="canvas" t={t} locale={activeLocale}
-                  actions={actions} arrived={note.id === arrivedId} tone={toneOf(note.id)} />
+                  actions={actions} arrived={note.id === arrivedId} tone={toneOf(note.id)}
+                  linkCount={linkDegrees.get(note.id) ?? 0} />
               ))}
             </div>
 

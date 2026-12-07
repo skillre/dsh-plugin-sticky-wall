@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0
+
+### Minor Changes
+
+- Add a wall-level association layer: notes can be related by hand on the canvas, the graph persists in `links.json` beside the notes, and the agent can read and change it.
+
+  **Why.** A sticky wall is a place to lay thoughts out, but related notes were only related in the user's head. The request was an infinite-canvas-style relationship layer: draw a line between two notes, see the lines, and click a note to see what it is connected to. Putting relations in a note's frontmatter would have made one endpoint own a symmetric fact, so the graph lives in one wall-level file instead: both ends see it, deleting a note prunes it once, and a later label/arrow mode needs no note migration. Notes stay exactly what they were — real Markdown files; linking never rewrites one.
+
+  **What changed.** New `links.json` (`version: 1`, an array of `{ from, to, label? }`) with its own parser/serializer in `src/links.ts`. Edges are undirected and unique per pair (`edgeKey`), self-links are rejected, endpoints must be note files (archived counts), and the file is written atomically. Reads are fail-soft: a malformed, oversized or newer-version file yields the usable part (or an empty graph) plus a stable `linksError`; writes refuse to overwrite such a file (`links-unreadable`) until it is fixed or removed. Caps: 2000 edges, 64 per note, 80-character labels, 1 MiB file. The directory fingerprint now includes `links.json`, so an edit made in an editor or another window triggers the same foreground refresh a note edit does; deleting/clearing archived notes prunes their edges, archiving keeps them, and reads filter edges to notes that still exist.
+
+  On the canvas, each card carries a small edge handle (inside the card, because the card clips its overflow). Drag it onto another card to connect, `Shift`+drag a card for the same without moving it, or click the handle for a searchable picker (keyboard/touch path). While dragging, a dashed rubber band is written imperatively (no per-frame React render), the target card gets a ring, and the drop writes an optimistic edge before the Host round trip. Clicking a card highlights its one-hop neighbourhood and dims the rest; an isolated card does not dim the wall. Clicking an edge selects it and the dock offers **Disconnect**; `Delete`/`Backspace` removes it. Curves are quadratic, deterministic per pair, leave each rotated card at its border plus a small gap, and keep a screen-constant stroke width at every zoom (0.35×–2×). Labels render only on the selected edge. A busy graph (>120 visible edges) switches to a quieter line weight.
+
+  The `sticky_wall` tool gained `link`, `unlink` and `links`; `read` now returns the note's linked neighbours (id, title, label), and the rendered tool text names them. The card's accessible name includes its edge count. README (both languages), the known-limitations section, and `docs/DESIGN-links.md` were updated; the design document also records the implementation phases and the deferred 0.13 work (graph-aware tidy, badges, keyboard edge selection).
+
+  **Compatibility.** No new dependency, service or DSH API. `links.json` is simply ignored by 0.11.x: its scan only treats `<id>.md` files as notes, so downgrading shows the wall without curves and leaves relations intact for the next upgrade. A wall with no `links.json` opens as an empty graph. Two DSH instances on one directory are last-writer-wins for the relation file, matching the existing whole-file note semantics. The UI never blocks on a broken relation file: the notes stay readable and the error token is available to the client.
+
 ## 0.11.1
 
 ### Patch Changes
