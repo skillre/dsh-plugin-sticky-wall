@@ -80,6 +80,9 @@ export const zh: Record<string, string> = {
   // from structure to inline so the buttons read as a document outline.
   'editorTitle': '编辑正文',
   'editorPreview': '预览',
+  // The reader can be turned back into the writer by double-clicking its body;
+  // a title attribute is the only discoverable hint that costs no layout.
+  'editorPreviewHint': '双击正文进入编辑',
   'editorSaved': '已保存',
   'editorSaving': '保存中…',
   'editorUnsaved': '未保存',
@@ -192,6 +195,7 @@ export const en: Record<string, string> = {
   'captureGo': 'Capture',
   'editorTitle': 'Edit body',
   'editorPreview': 'Preview',
+  'editorPreviewHint': 'Double-click the body to edit',
   'editorSaved': 'Saved',
   'editorSaving': 'Saving…',
   'editorUnsaved': 'Unsaved',

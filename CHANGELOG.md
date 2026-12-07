@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.1
+
+### Patch Changes
+
+- Let a double-click on the rendered note turn the reader back into the writer, and move the `预览` / Preview toggle out of the sheet head into the footer's right-aligned action row.
+
+  **Why.** A note now opens as a reader (0.9.11), so the most common next action is "I want to change this" — but the way back was a button in the sheet HEAD while every other action (Cancel, Close, Edit, Save) lived in the footer. The toggle changed places with the state, and reading a note meant hunting for it. The canvas already uses double-click for "open this note", so the same gesture inside the preview is the shortest path from reading to writing.
+
+  **What changed.** The composer's preview body handles a double-click by switching back to the editor; a Markdown link inside the preview is excluded, so double-clicking a link does not steal the click. The editor stays mounted while reading, so the switch keeps its selection: the existing hidden→visible focus restore focuses the same textarea with the caret where it was left. The standalone `预览` button is gone from the sheet head; the footer now reads `取消 / 预览 / 保存` while editing and `关闭 / 编辑` while reading, all in one right-aligned row. The footer already reserves room for the resize grip, so nothing overlaps it.
+
+  **Compatibility.** No data, storage, protocol or DSH API change. The button keeps its accessible name, so callers that find it by name still work; only its position changed.
+
 ## 0.11.0
 
 ### Minor Changes

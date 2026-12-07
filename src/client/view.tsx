@@ -319,6 +319,26 @@ function Composer({
     onSave()
   }
 
+  /**
+   * Turn the reader back into the writer on a double-click inside the rendered
+   * note.
+   *
+   * This is the same gesture the canvas already uses for "open this note", so
+   * double-clicking the preview is the natural second half of it: the reader
+   * shows the note, and double-clicking the text it is showing takes you to the
+   * source. The editor stays mounted while reading (see below), so switching
+   * does not remount the textarea or lose the caret — the existing `wasHidden`
+   * effect in `MarkdownEditor` restores focus on its own.
+   *
+   * A Markdown LINK in the body is deliberately excluded: it is already a
+   * clickable element, and double-clicking it must not steal the click.
+   */
+  const enterEditor = (event: React.MouseEvent<HTMLElement>): void => {
+    if (!preview) return
+    if (event.target instanceof HTMLElement && event.target.closest('a') !== null) return
+    setPreview(false)
+  }
+
   return (
     <div className="skw-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose() }}>
       <div className="skw-sheet skw-sheet-composer" role="dialog" aria-modal="true" aria-label={draft.id ? t('edit') : t('new')}
@@ -342,15 +362,8 @@ function Composer({
         <p id={hintId} className="skw-sr-only">{t('resizeSheetHint')}</p>
         <div className="skw-sheet-head">
           {draft.id ? t('edit') : t('new')}
-          <span className="skw-spacer" />
-          {/* Only while editing: in the reader the way back to the fields is the
-              primary button in the footer, and two buttons with one name is a
-              worse contract than one. */}
-          {!preview && (
-            <button className="skw-btn skw-btn-quiet" type="button" onClick={() => setPreview(true)}>{t('editorPreview')}</button>
-          )}
         </div>
-        <div className="skw-sheet-body" data-fill="true">
+        <div className="skw-sheet-body" data-fill="true" onDoubleClick={enterEditor}>
           {/* In preview the fields are HIDDEN, not swapped out: the body editor
               has to stay mounted (see below), and keeping every field mounted
               means switching back keeps the DOM — and any focus — intact. */}
@@ -359,7 +372,7 @@ function Composer({
             onChange={(event) => onChange({ title: event.target.value })} aria-label={t('titlePlaceholder')} />
           {preview && draft.title.trim() !== '' && <h3 className="skw-sheet-read-title">{draft.title}</h3>}
           {preview && (
-            <div className="skw-preview-box skw-preview-fill">
+            <div className="skw-preview-box skw-preview-fill" title={t('editorPreviewHint')}>
               {draft.body.trim() === '' ? <p className="skw-preview-empty">{t('bodyPlaceholder')}</p> : <Markdown source={draft.body} />}
             </div>
           )}
@@ -423,6 +436,10 @@ function Composer({
           ) : (
             <>
               <button className="skw-btn" type="button" onClick={requestClose} disabled={busy}>{t('cancel')}</button>
+              {/* Preview lives here, at the right end beside Save, rather than
+                  in the sheet head. Every action on the sheet is now in one
+                  bottom row, so the reader/writer toggle never moves. */}
+              <button className="skw-btn skw-btn-quiet" type="button" onClick={() => setPreview(true)} disabled={busy}>{t('editorPreview')}</button>
               <button className="skw-btn skw-btn-primary" type="button" onClick={save} disabled={busy}>{t('save')}</button>
             </>
           )}

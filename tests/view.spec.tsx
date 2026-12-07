@@ -400,7 +400,7 @@ describe('wall page', () => {
     expect((document.querySelector('.skw-ed-input') as HTMLTextAreaElement).value).toBe('# 改过的\n\n新正文')
     expect(document.querySelector('.skw-hint')?.textContent).toBe(copy('editorSaved'))
 
-    // And the reader shows what was just saved (预览 lives in the sheet head).
+    // And the reader shows what was just saved (预览 lives in the footer).
     fireEvent.click(screen.getByRole('button', { name: copy('editorPreview') }))
     await waitFor(() => expect(document.querySelector('.skw-preview-box h3')?.textContent).toBe('改过的'))
 
@@ -1939,6 +1939,54 @@ describe('composer editing contract', () => {
     // rendered heading, not the raw source.
     expect(document.querySelector('.skw-preview-box')?.textContent).toContain('preview me')
     expect(document.querySelector('.skw-preview-box h3')?.textContent).toBe('preview me')
+  })
+
+  it('turns an existing note reader into the editor when the body is double-clicked', async () => {
+    // A note opens as a reader now, so the quickest way back to the source is
+    // the same gesture the canvas uses to open it: double-click the content.
+    const api = makeApi()
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-note').length).toBe(1))
+
+    const card = document.querySelector('.skw-note') as HTMLElement
+    fireEvent.click(card.querySelector('button[aria-label="' + copy('edit') + '"]') as HTMLElement)
+    await waitFor(() => expect(document.querySelector('.skw-preview-box')).not.toBeNull())
+
+    fireEvent.doubleClick(document.querySelector('.skw-preview-box') as HTMLElement)
+
+    await waitFor(() => expect(document.querySelector('.skw-preview-box')).toBeNull())
+    expect((document.querySelector('.skw-ed-root') as HTMLElement).style.display).toBe('')
+    expect((document.querySelector('.skw-ed-input') as HTMLTextAreaElement).value).toBe('hello')
+  })
+
+  it('keeps editing when a Markdown link inside the preview is double-clicked', async () => {
+    // The preview is rendered Markdown, not a text blob: a link in it is already
+    // a clickable element and double-clicking must not steal it.
+    const api = makeApi()
+    render(<WallPage api={api} locale={locale} t={t} />)
+    const field = await open()
+    fireEvent.change(field, { target: { value: '[open](https://example.com)' } })
+    fireEvent.click(screen.getByRole('button', { name: copy('editorPreview') }))
+    await waitFor(() => expect(document.querySelector('.skw-preview-box')).not.toBeNull())
+
+    const link = document.querySelector('.skw-preview-box a') as HTMLAnchorElement
+    expect(link).not.toBeNull()
+    fireEvent.doubleClick(link)
+
+    expect(document.querySelector('.skw-preview-box')).not.toBeNull()
+  })
+
+  it('puts the preview toggle in the footer and leaves the sheet head button-free', async () => {
+    // The toggle used to sit in the head, while every other sheet action lived
+    // in the footer. One bottom row means the reader/writer switch never moves.
+    const api = makeApi()
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await open()
+
+    expect(document.querySelector('.skw-sheet-head button')).toBeNull()
+    const labels = [...document.querySelectorAll('.skw-sheet-foot button')]
+      .map((button) => (button.textContent ?? '').trim())
+    expect(labels).toEqual([copy('cancel'), copy('editorPreview'), copy('save')])
   })
 
   it('saves exactly once for one Cmd/Ctrl+Enter in the body field', async () => {
