@@ -36,11 +36,13 @@
  */
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CENTRE_RESERVE, LIMITS, WIDTH_PX, type CentreReserve, type Note, type NoteColor, type NoteLayout, type NotePatch, type NoteWidth, type WallCounts } from '../types.js'
+import { CENTRE_RESERVE, LIMITS, WIDTH_PX, type CentreReserve, type Link, type Note, type NoteColor, type NoteLayout, type NotePatch, type NoteWidth, type WallCounts } from '../types.js'
 import type { ClientApi } from './api.js'
 import { ActionError } from './api.js'
 import type { ClientLocaleLike } from './contracts.js'
 import { clampLayout, estimateHeight, footprintOf, layoutOf, pushOutOfReserve, rotatedExtent } from '../layout.js'
+import { cardBoxOf, type EdgeBox } from './edges.js'
+import { LinkLayer } from './link-layer.jsx'
 import { Markdown, plainTextSummary } from './markdown.jsx'
 import { MarkdownEditor, EDITOR_CSS } from './editor.jsx'
 import { useSheetSize } from './use-sheet-size.js'
@@ -720,6 +722,14 @@ function NoteRow({ note, t, locale, onEdit }: { note: Note; t: Translate; locale
 export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
   const [notes, setNotes] = useState<Note[]>([])
   /**
+   * The wall's association graph, as read with the notes.
+   *
+   * Replaced wholesale on every snapshot rather than reconciled by identity:
+   * edges are small, and the Host already returns them sorted and deduped. The
+   * canvas filters them to visible notes before drawing.
+   */
+  const [links, setLinks] = useState<Link[]>([])
+  /**
    * The wall's real composition, as counted by the Host.
    *
    * Kept as its own state rather than derived from `notes`: `notes` holds what
@@ -944,6 +954,9 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       const snapshot = await api.list(options.includeArchived, options.sort, life.current.signal)
       if (alive.current && seq === sequence.current) {
         setNotes((previous) => reconcileNotes(previous, snapshot.notes))
+        // The graph rides on the same snapshot as the notes, so the curves and
+        // the cards they attach to can never describe two different moments.
+        setLinks(snapshot.links)
         // The Host's counts are authoritative and are stored even when they
         // arrive alongside a filtered page of notes, which is the whole point:
         // the archived number must be right while the archive is HIDDEN.
@@ -1222,6 +1235,35 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    * clear-archive action, gated on this number, never appeared at all.
    */
   const archivedCount = counts.archived
+
+  /**
+   * The edges that can be drawn: both endpoints are on screen.
+   *
+   * A relation to an archived or filtered-out note is kept in the data (the Host
+   * prunes only deleted notes) but has no geometry, and an edge with one missing
+   * endpoint would be a dangling line. Filtering here keeps the layer itself
+   * simple and makes the rule explicit.
+   */
+  const visibleLinks = useMemo(() => {
+    const ids = new Set(visible.map((note) => note.id))
+    return links.filter((link) => ids.has(link.from) && ids.has(link.to))
+  }, [links, visible])
+
+  /**
+   * The geometry of every visible card, keyed by id.
+   *
+   * Built from the SAME effective layout (`layoutOf`) and the same height
+   * estimate the cards render with, so a curve always meets the border it looks
+   * like it meets. Notes are reconciled by identity, so this only recomputes
+   * when a card actually moved or its text changed.
+   */
+  const cardBoxes = useMemo(() => {
+    const boxes = new Map<string, EdgeBox>()
+    for (const note of visible) {
+      boxes.set(note.id, cardBoxOf(note, layoutOf(note, stableIndex.get(note.id) ?? 0)))
+    }
+    return boxes
+  }, [visible, stableIndex])
 
   /**
    * The greeting above the capture field.
@@ -1853,6 +1895,10 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     // one attribute write instead — and it disables the placement transition,
     // which is what keeps the card glued to the pointer.
     node.setAttribute('data-dragging', 'true')
+    // The card moves by transform during the gesture, so the curve geometry is
+    // stale until the drop writes a new layout. Fading the whole layer is the
+    // documented cheap behaviour: a snapping line is worse than no line.
+    worldRef.current?.setAttribute('data-links-faded', 'true')
     // Assign through a named value, not an inline literal: a literal followed
     // by a `(` on the next line parses as a call expression, not as ASI.
     drag.current = {
@@ -1998,6 +2044,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         // A press that never travelled is a click: drop the drag hook and let
         // the browser's click land on the card's own handlers.
         node?.removeAttribute('data-dragging')
+        worldRef.current?.removeAttribute('data-links-faded')
         if (node !== null) node.style.transform = `rotate(${current.rotate}deg)`
         release()
         return
@@ -2017,6 +2064,9 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
       )
       if (node !== null) {
         node.removeAttribute('data-dragging')
+        // The optimistic layout below re-renders the card AND recomputes its
+        // geometry in the same commit, so the layer can come back now.
+        worldRef.current?.removeAttribute('data-links-faded')
         // Hand the drag offset over to `left`/`top` in the same frame: the new
         // world position is exactly where the card already is on screen, so the
         // React update below is invisible instead of a snap back to the corner
@@ -2100,6 +2150,7 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
         ) : (
           <div ref={bindViewport} className="skw-canvas" data-zoomed={zoom !== 1} onPointerDown={startPan}>
             <div ref={worldRef} className="skw-world">
+              <LinkLayer links={visibleLinks} boxes={cardBoxes} zoom={zoom} />
               {visible.map((note) => (
                 <NoteCard key={note.id} note={note} index={indexOf(note)} surface="canvas" t={t} locale={activeLocale}
                   actions={actions} arrived={note.id === arrivedId} />

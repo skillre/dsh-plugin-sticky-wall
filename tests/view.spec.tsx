@@ -2068,3 +2068,62 @@ describe('composer editing contract', () => {
     expect(screen.getByRole('button', { name: copy('mdBullet') })).toBeTruthy()
   })
 })
+
+/**
+ * The canvas association layer: the wall page must get the graph from the same
+ * snapshot as the notes, draw only edges whose endpoints are visible, and fade
+ * the layer while a card drag makes the stored geometry stale.
+ */
+describe('canvas association layer', () => {
+  /** Two placed notes with a known, wide separation. */
+  function twoNotes(): [Note, Note] {
+    return [
+      makeNote({ id: 'note-a', body: 'first', layout: { x: 0, y: 0, rotate: 0, width: 'md' } }),
+      makeNote({ id: 'note-b', body: 'second', layout: { x: 400, y: 0, rotate: 0, width: 'md' } }),
+    ]
+  }
+
+  it('draws the graph the snapshot carried and hides it when the endpoints are filtered out', async () => {
+    const [first, second] = twoNotes()
+    const api = makeApi({
+      list: async () => ({
+        ...snapshot([first, second]),
+        links: [{ from: first.id, to: second.id }],
+      }),
+    })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelectorAll('.skw-canvas .skw-note').length).toBe(2))
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+    expect(document.querySelectorAll('.skw-link-line')).toHaveLength(1)
+
+    // Searching for something that matches neither note leaves no drawable edge.
+    fireEvent.change(document.querySelector('.skw-search') as HTMLInputElement, { target: { value: 'no such note' } })
+    await waitFor(() => expect(document.querySelector('.skw-links')).toBeNull())
+  })
+
+  it('fades the layer while a card is dragged, then brings it back on release', async () => {
+    const [first, second] = twoNotes()
+    const api = makeApi({
+      list: async () => ({
+        ...snapshot([first, second]),
+        links: [{ from: first.id, to: second.id }],
+      }),
+    })
+    render(<WallPage api={api} locale={locale} t={t} />)
+    await waitFor(() => expect(document.querySelector('.skw-links')).not.toBeNull())
+    const world = document.querySelector('.skw-world') as HTMLElement
+    const card = document.querySelector('.skw-canvas .skw-note') as HTMLElement
+
+    // jsdom has no PointerEvent constructor; the handlers only read these fields.
+    const pointer = (type: string, x: number, y: number): Event => {
+      const event = new Event(type, { bubbles: true })
+      Object.assign(event, { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y })
+      return event
+    }
+    act(() => { card.dispatchEvent(pointer('pointerdown', 100, 100)) })
+    expect(world.getAttribute('data-links-faded')).toBe('true')
+
+    act(() => { window.dispatchEvent(pointer('pointerup', 100, 100)) })
+    await waitFor(() => expect(world.getAttribute('data-links-faded')).toBeNull())
+  })
+})

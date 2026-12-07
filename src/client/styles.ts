@@ -79,6 +79,47 @@ export const WALL_CSS = `
      from it. Promoting it once keeps pan/zoom on the compositor. */
   will-change: transform;
 }
+
+/* The association layer.
+   One SVG inside the transformed world, drawn UNDER the cards so a curve
+   disappears under the paper it touches. Geometry comes from
+   src/client/edges.ts; everything here only decides how a thread looks.
+
+   Stroke widths, dot radii and label sizes are written inline as
+   screenPixels / zoom because the ancestor transform scales the whole layer:
+   without that division a 1.6px thread would be 0.56px at the 35% framing floor. */
+.skw-links {
+  position: absolute; pointer-events: none; overflow: visible;
+  transition: opacity .18s ease;
+}
+.skw-link-line {
+  fill: none;
+  stroke: color-mix(in srgb, var(--dsw-alias-label-tertiary) 70%, transparent);
+  stroke-linecap: round;
+  opacity: .5;
+  transition: opacity .15s ease, stroke .15s ease;
+}
+.skw-link-dot { fill: var(--dsw-alias-label-tertiary); opacity: .45; }
+/* The visible thread is 1.6px; the invisible one is 14px so it can be clicked.
+   The root SVG is pointer-events:none and this path re-enables itself. */
+.skw-link-hit { fill: none; stroke: transparent; pointer-events: stroke; cursor: pointer; }
+.skw-link-label {
+  fill: var(--dsw-alias-label-secondary);
+  paint-order: stroke;
+  stroke: var(--dsw-alias-bg-base);
+  font-weight: 600;
+  user-select: none; -webkit-user-select: none;
+  pointer-events: none;
+}
+/* Density fallback for a busy graph: the threads stay visible but recede, and
+   only the selected edge comes forward. */
+.skw-links[data-density="dense"] .skw-link-line { opacity: .25; }
+.skw-links[data-density="dense"] .skw-link-dot { opacity: .25; }
+.skw-link[data-focus="true"] .skw-link-line { opacity: 1; stroke: var(--dsw-alias-brand-primary); }
+.skw-link[data-focus="true"] .skw-link-dot { fill: var(--dsw-alias-brand-primary); opacity: 1; }
+/* While a card is dragged its curve geometry is stale; fade the whole layer
+   rather than letting a thread snap. */
+.skw-world[data-links-faded="true"] .skw-links { opacity: .08; }
 /* A soft halo at the wall's middle. Decorative only: it marks where the camera
    opens, and it is drawn under the cards so it never intercepts a pointer. */
 .skw-origin-glow {

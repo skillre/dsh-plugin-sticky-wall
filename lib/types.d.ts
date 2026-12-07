@@ -239,7 +239,7 @@ export interface Note {
  * v1 is UNDIRECTED: the pair is the edge, and `from`/`to` only preserve the
  * direction it was authored with so a later arrow mode can read them without a
  * format migration. The pair is still unique whichever way round it is written;
- * `edgeKey()` in `src/links.ts` is how the two orders collapse to one identity.
+ * `edgeKey()` in this module is how the two orders collapse to one identity.
  *
  * A link is wall-level data, NOT a note attribute: it lives in `links.json`
  * beside the notes, so it is symmetric (both endpoints see it), carries its own
@@ -256,6 +256,16 @@ export interface Link {
      */
     label?: string;
 }
+/**
+ * The order-independent identity of one undirected edge.
+ *
+ * Note ids only use `[A-Za-z0-9_-]`, so `|` can never appear inside one and is
+ * safe as the separator. The smaller id goes first, so both spellings of the
+ * same pair — and both halves of the plugin — derive the same key. It lives in
+ * the shared vocabulary because the Host dedupes edges with it and the Client
+ * keys their SVG nodes with it; duplicating the rule would let the two drift.
+ */
+export declare function edgeKey(from: string, to: string): string;
 /**
  * How many notes the wall holds, independent of what the Client asked for.
  *

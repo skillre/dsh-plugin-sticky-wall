@@ -34,7 +34,7 @@
  */
 
 import { isNoteId } from './frontmatter.js'
-import { LIMITS, type Link } from './types.js'
+import { LIMITS, edgeKey, type Link } from './types.js'
 
 /** The file's basename inside the notes directory. */
 export const LINKS_FILE_NAME = 'links.json'
@@ -75,16 +75,8 @@ function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
 
-/**
- * The order-independent identity of one undirected edge.
- *
- * Note ids only use `[A-Za-z0-9_-]`, so `|` can never appear inside one and is
- * safe as the separator. The smaller id goes first so both spellings of the same
- * pair hash to the same key.
- */
-export function edgeKey(from: string, to: string): string {
-  return from < to ? `${from}|${to}` : `${to}|${from}`
-}
+/** Re-exported for callers of this module; the rule itself lives in `types.ts`. */
+export { edgeKey }
 
 /**
  * Normalize an optional label: one trimmed, whitespace-collapsed line, capped at

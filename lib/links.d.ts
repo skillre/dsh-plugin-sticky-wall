@@ -32,7 +32,7 @@
  * 4. **The file is the whole graph.** There is no merge with anything else: what
  *    `parseLinksFile` returns is exactly what the wall shows.
  */
-import { type Link } from './types.js';
+import { edgeKey, type Link } from './types.js';
 /** The file's basename inside the notes directory. */
 export declare const LINKS_FILE_NAME = "links.json";
 /** The format generation this build writes and understands. */
@@ -53,14 +53,8 @@ export interface ParsedLinksFile {
     links: Link[];
     error?: LinksFileError | undefined;
 }
-/**
- * The order-independent identity of one undirected edge.
- *
- * Note ids only use `[A-Za-z0-9_-]`, so `|` can never appear inside one and is
- * safe as the separator. The smaller id goes first so both spellings of the same
- * pair hash to the same key.
- */
-export declare function edgeKey(from: string, to: string): string;
+/** Re-exported for callers of this module; the rule itself lives in `types.ts`. */
+export { edgeKey };
 /**
  * Turn one raw value into a link, or `null` when it cannot be one.
  *
