@@ -126,6 +126,10 @@ export const WALL_CSS = `
 .skw-link[data-tone="related"] .skw-link-dot { fill: var(--dsw-alias-brand-primary); opacity: .9; }
 .skw-link[data-tone="dim"] .skw-link-line { opacity: .1; }
 .skw-link[data-tone="dim"] .skw-link-dot { opacity: .1; }
+/* A newly created edge draws in by fading its group in; existing edges never
+   remount, so selecting or reloading does not replay it. */
+@keyframes skw-link-in { from { opacity: 0; } }
+.skw-link { animation: skw-link-in .18s ease-out; }
 /* While a card is dragged its curve geometry is stale; fade the whole layer
    rather than letting a thread snap. */
 .skw-world[data-links-faded="true"] .skw-links { opacity: .08; }
@@ -822,7 +826,7 @@ body[data-ds-dark-theme] .skw-note[data-color="orange"] {
    dim transitions, the pending rubber band). None of it is required to use the
    feature, so a user who asked for less motion gets the final state directly. */
 @media (prefers-reduced-motion: reduce) {
-  .skw-note, .skw-note-links, .skw-links, .skw-link-line, .skw-link-dot,
+  .skw-note, .skw-note-links, .skw-links, .skw-link, .skw-link-line, .skw-link-dot,
   .skw-btn, .skw-capture-go, .skw-related-chip, .skw-link-handle {
     transition: none !important;
     animation: none !important;
