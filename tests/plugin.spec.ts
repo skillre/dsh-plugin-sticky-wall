@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as plugin from '../src/index.js'
@@ -55,7 +55,7 @@ describe('@skillre/dsh-plugin-sticky-wall', () => {
     expect(definition.name).toBe('sticky_wall')
     expect(definition.timeoutMs).toBe(20_000)
     const properties = definition.parameters.properties as Record<string, { enum?: string[] }>
-    expect(properties.action?.enum).toEqual(['list', 'read', 'create', 'update', 'move', 'archive', 'delete', 'clear-archived', 'arrange'])
+    expect(properties.action?.enum).toEqual(['list', 'read', 'create', 'update', 'move', 'archive', 'delete', 'clear-archived', 'arrange', 'link', 'unlink', 'links'])
     expect((definition.parameters as { required: string[] }).required).toEqual(['action'])
 
     definitions.length = 0
@@ -79,6 +79,84 @@ describe('@skillre/dsh-plugin-sticky-wall', () => {
     expect(definitions).toEqual([])
   })
 
+
+  it('relates notes through the agent tool and reports the graph on read', async () => {
+    interface ToolDefinition {
+      name: string
+      parameters: Record<string, unknown>
+      output: {
+        schema: Record<string, unknown>
+        render(args: unknown, value: unknown): Array<{ type: 'text'; text: string }>
+      }
+      isConcurrencySafe(args: unknown): boolean
+      execute(args: unknown, execution: { signal: AbortSignal }): Promise<Record<string, unknown>>
+    }
+    const definitions: ToolDefinition[] = []
+    const notesDir = await mkdtemp(join(tmpdir(), 'sw-tool-links-'))
+    const ctx = {
+      logger: { error: () => {}, warn: () => {} },
+      get: (key: string) => {
+        if (key === 'connection') return { fetch: { register: () => async () => {} } }
+        if (key === 'tools') {
+          return {
+            register: (definition: ToolDefinition) => {
+              definitions.push(definition)
+              return () => {}
+            },
+          }
+        }
+        return undefined
+      },
+      effect: (callback: () => unknown) => {
+        const dispose = callback()
+        return typeof dispose === 'function' ? dispose : () => {}
+      },
+    }
+    try {
+      ;(plugin.apply as (context: unknown, config?: unknown) => void)(ctx, { notesDir, seedWelcomeNote: false })
+      expect(definitions).toHaveLength(1)
+      const tool = definitions[0]!
+      const exec = (args: Record<string, unknown>) => tool.execute(args, { signal: new AbortController().signal })
+      const render = (value: unknown): string => tool.output.render({}, value)[0]!.text
+
+      const first = await exec({ action: 'create', body: 'first' })
+      const second = await exec({ action: 'create', body: 'second', title: 'Second' })
+      const firstId = (first.note as { id: string }).id
+      const secondId = (second.note as { id: string }).id
+
+      const linked = await exec({ action: 'link', from: firstId, to: secondId, label: 'related' })
+      expect(linked.link).toEqual({ from: firstId, to: secondId, label: 'related' })
+      expect(linked.notes).toContainEqual({ id: secondId, title: 'Second' })
+      expect(render(linked)).toContain('"Second"')
+
+      // `read` is the agent's way back from a note to what it is related to.
+      const read = await exec({ action: 'read', id: firstId })
+      expect(read.links).toEqual([{ id: secondId, title: 'Second', label: 'related' }])
+      expect(render(read)).toContain('Linked notes (1)')
+
+      const graph = await exec({ action: 'links' })
+      expect(graph.links).toEqual([{ from: firstId, to: secondId, label: 'related' }])
+      expect(render(graph)).toContain('"Second"')
+
+      // A per-note listing shows just that note's edges, with the note's id in
+      // the heading so the model can tell the two views apart.
+      const incident = await exec({ action: 'links', id: firstId })
+      expect(incident.links).toHaveLength(1)
+      expect(render(incident)).toContain(firstId)
+
+      // Idempotent removal, and the second attempt reports nothing removed.
+      expect(await exec({ action: 'unlink', from: firstId, to: secondId })).toMatchObject({ removed: true })
+      expect(await exec({ action: 'unlink', from: firstId, to: secondId })).toMatchObject({ removed: false })
+      expect((await exec({ action: 'links' })).links).toEqual([])
+
+      // A write changes the wall; it is not concurrency-safe. A read is.
+      expect(tool.isConcurrencySafe({ action: 'link' })).toBe(false)
+      expect(tool.isConcurrencySafe({ action: 'unlink' })).toBe(false)
+      expect(tool.isConcurrencySafe({ action: 'links' })).toBe(true)
+    } finally {
+      await rm(notesDir, { recursive: true, force: true })
+    }
+  })
   it('grants every agent Session write access to the notes directory', async () => {
     // The wall hands out each note's real path, so an agent revises prose with
     // the file tools; under `workspace-write` that write is denied unless the

@@ -21,7 +21,7 @@ import { StickyWallStore } from './store.js'
 import type { DomainHandle } from './store.js'
 import { createExecuteRoute } from './transport.js'
 import type { HostConnection } from './transport.js'
-import { COLORS, LEGACY_DOMAIN_NAME, LEGACY_DOMAIN_VERSION, LIMITS, WIDTHS, type Note, type NoteColor, type NoteWidth as LayoutWidth } from './types.js'
+import { COLORS, LEGACY_DOMAIN_NAME, LEGACY_DOMAIN_VERSION, LIMITS, WIDTHS, type Link, type Note, type NoteColor, type NoteWidth as LayoutWidth } from './types.js'
 
 export { Config, StickyWallStore }
 export const name = 'skillre-sticky-wall'
@@ -188,6 +188,37 @@ function legacyNotesDirOf(notesDir: string): string {
   return join(home, 'storages', LEGACY_DOMAIN_NAME, 'notes')
 }
 
+/** One endpoint title carried by an association tool result. */
+interface LinkTitle {
+  id: string
+  title: string
+}
+
+/**
+ * Read the endpoint titles a tool result carries.
+ *
+ * Deliberately permissive: a malformed/older result must still render the ids,
+ * so an unknown title is simply absent rather than an error. Keys are note ids,
+ * values are titles ('' when the note has none or could not be read).
+ */
+function linkTitles(raw: unknown): Map<string, string> {
+  const titles = new Map<string, string>()
+  if (!Array.isArray(raw)) return titles
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const record = entry as { id?: unknown; title?: unknown }
+    if (typeof record.id !== 'string') continue
+    titles.set(record.id, typeof record.title === 'string' ? record.title : '')
+  }
+  return titles
+}
+
+/** Describe one endpoint for the model: `"Title" (id)`, or just the id. */
+function endpointText(id: string, titles: Map<string, string>): string {
+  const title = titles.get(id)
+  return title !== undefined && title !== '' ? `"${title}" (${id})` : id
+}
+
 /** Model-facing text for one tool result; short, deterministic and readable. */
 function renderWall(value: unknown): string {
   const data = (value ?? {}) as Record<string, unknown>
@@ -217,7 +248,43 @@ function renderWall(value: unknown): string {
       note.tags.length > 0 ? `tags: ${note.tags.join(', ')}` : '',
       typeof data.path === 'string' ? `file: ${data.path}` : '',
     ].filter((line) => line !== '')
-    return [...meta, '', note.body].join('\n')
+    const linked = Array.isArray(data.links) ? data.links as Array<{ id?: unknown; title?: unknown; label?: unknown }> : []
+    const linkedLines = linked.length === 0
+      ? []
+      : [
+          '',
+          `Linked notes (${String(linked.length)}):`,
+          ...linked.map((entry) => {
+            const other = typeof entry.id === 'string' ? entry.id : ''
+            const label = typeof entry.label === 'string' && entry.label !== '' ? ` — ${entry.label}` : ''
+            const title = typeof entry.title === 'string' && entry.title !== '' ? `"${entry.title}" ` : ''
+            return `- ${title}${other}${label}`
+          }),
+        ]
+    return [...meta, '', note.body, ...linkedLines].join('\n')
+  }
+  if (action === 'link' || action === 'unlink') {
+    const link = (data.link ?? {}) as Partial<Link>
+    const titles = linkTitles(data.notes)
+    const from = typeof link.from === 'string' ? endpointText(link.from, titles) : '?'
+    const to = typeof link.to === 'string' ? endpointText(link.to, titles) : '?'
+    const label = typeof link.label === 'string' && link.label !== '' ? ` — ${link.label}` : ''
+    if (action === 'unlink') {
+      return data.removed === true ? `Removed the association ${from} ↔ ${to}.` : `No association between ${from} and ${to}.`
+    }
+    return `Linked ${from} ↔ ${to}${label}.`
+  }
+  if (action === 'links') {
+    const links = Array.isArray(data.links) ? data.links as Link[] : []
+    if (links.length === 0) return 'No associations on the wall.'
+    const titles = linkTitles(data.notes)
+    const head = typeof data.id === 'string'
+      ? `Associations of ${endpointText(data.id, titles)} (${String(links.length)}):`
+      : `${String(links.length)} association${links.length === 1 ? '' : 's'}:`
+    return [head, ...links.map((link) => {
+      const label = typeof link.label === 'string' && link.label !== '' ? ` — ${link.label}` : ''
+      return `- ${endpointText(link.from, titles)} ↔ ${endpointText(link.to, titles)}${label}`
+    })].join('\n')
   }
   if (action === 'arrange') {
     const notes = Array.isArray(data.changed) ? (data.changed as Note[]) : []
@@ -258,10 +325,13 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
         properties: {
           action: {
             type: 'string',
-            enum: ['list', 'read', 'create', 'update', 'move', 'archive', 'delete', 'clear-archived', 'arrange'],
-            description: 'list: scan notes. read: one note in full. create/update: write attributes or text. move: place one card on the canvas. archive/delete: batch state changes. clear-archived: permanent sweep. arrange: tidy the whole wall.',
+            enum: ['list', 'read', 'create', 'update', 'move', 'archive', 'delete', 'clear-archived', 'arrange', 'link', 'unlink', 'links'],
+            description: 'list: scan notes. read: one note in full plus its links. create/update: write attributes or text. move: place one card on the canvas. archive/delete: batch state changes. clear-archived: permanent sweep. arrange: tidy the whole wall. link/unlink: relate two notes (undirected). links: list associations, whole wall or one note.',
           },
-          id: { type: 'string', description: 'Exact note id; required by read, update and move.' },
+          id: { type: 'string', description: 'Exact note id; required by read, update and move. Optional for links: list one note\'s associations.' },
+          from: { type: 'string', description: 'Association endpoint; required by link and unlink.' },
+          to: { type: 'string', description: 'Association endpoint; required by link and unlink.' },
+          label: { type: 'string', description: `Optional association label (max ${LIMITS.linkLabel} characters); used by link.` },
           ids: { type: 'array', items: { type: 'string' }, description: `Note ids; required by archive and delete (1–${LIMITS.bulk} entries).` },
           body: { type: 'string', description: `The note text. Required by create; optional patch field for update. Max ${LIMITS.body} characters.` },
           title: { type: 'string', description: `Short heading (max ${LIMITS.title} characters); '' clears it.` },
@@ -287,7 +357,7 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
       isConcurrencySafe(args) {
         if (typeof args !== 'object' || args === null) return false
         const action = (args as { action?: unknown }).action
-        return action === 'list' || action === 'read'
+        return action === 'list' || action === 'read' || action === 'links'
       },
       output: {
         schema: { type: 'object', additionalProperties: true },
@@ -305,6 +375,25 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
           const width = args.width === 'sm' || args.width === 'md' || args.width === 'lg' ? args.width : 'md'
           return { x: args.x, y: args.y, rotate: typeof args.rotate === 'number' ? args.rotate : 0, width }
         }
+        /**
+         * Titles for the endpoints of one association action.
+         *
+         * The ids are the machine identity; a title is what makes the rendered
+         * result readable in a transcript. Both endpoints are read from disk at
+         * call time, so a title edited by hand is picked up here too.
+         */
+        const noteTitles = async (ids: readonly string[]): Promise<LinkTitle[]> => {
+          const unique = [...new Set(ids)]
+          const entries = await Promise.all(unique.map(async (id) => ({ id, title: (await store.read(id))?.title ?? '' })))
+          return entries.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+        }
+        /** Titles for every endpoint in a graph, in one directory read. */
+        const graphTitles = async (links: readonly Link[]): Promise<LinkTitle[]> => {
+          const all = await store.list(true, 'pinned')
+          const byId = new Map(all.map((note) => [note.id, note.title]))
+          const ids = [...new Set(links.flatMap((link) => [link.from, link.to]))].sort()
+          return ids.map((id) => ({ id, title: byId.get(id) ?? '' }))
+        }
         switch (args.action) {
           case 'list': {
             // `includeArchived` was declared but ignored: `summary()` always read
@@ -318,7 +407,18 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
             const id = String(args.id ?? '')
             const note = await store.read(id)
             if (note === null) throw new Error(`No note with id ${JSON.stringify(id)}.`)
-            return { action: 'read', note, path: store.pathOf(id) }
+            const links = await store.linksOf(id)
+            const neighbours = await store.neighboursOf(id)
+            const titles = new Map(neighbours.map((neighbour) => [neighbour.id, neighbour.title]))
+            // v1 is undirected, so the neighbour is "the other end"; the label
+            // is the only per-edge datum the model can act on today.
+            const linked = links.map((link) => {
+              const other = link.from === id ? link.to : link.from
+              const entry: { id: string; title: string; label?: string } = { id: other, title: titles.get(other) ?? '' }
+              if (link.label !== undefined) entry.label = link.label
+              return entry
+            }).sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+            return { action: 'read', note, path: store.pathOf(id), links: linked }
           }
           case 'create': {
             const placement = layoutFrom()
@@ -346,6 +446,29 @@ function registerAgentTool(ctx: Context, ready: Promise<StickyWallStore>): void 
                 ...(typeof args.archived === 'boolean' ? { archived: args.archived } : {}),
               }),
             }
+          case 'link': {
+            const from = String(args.from ?? '')
+            const to = String(args.to ?? '')
+            const label = typeof args.label === 'string' ? args.label : undefined
+            const link = await store.link(from, to, label)
+            return { action: 'link', link, notes: await noteTitles([link.from, link.to]) }
+          }
+          case 'unlink': {
+            const from = String(args.from ?? '')
+            const to = String(args.to ?? '')
+            const removed = await store.unlink(from, to)
+            return {
+              action: 'unlink',
+              removed,
+              link: { from, to },
+              notes: await noteTitles([from, to]),
+            }
+          }
+          case 'links': {
+            const id = typeof args.id === 'string' && args.id !== '' ? args.id : undefined
+            const links = await store.linksOf(id)
+            return { action: 'links', links, notes: await graphTitles(links), ...(id === undefined ? {} : { id }) }
+          }
           case 'move': {
             const id = String(args.id ?? '')
             const current = await store.read(id)
