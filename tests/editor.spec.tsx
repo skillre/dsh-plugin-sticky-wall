@@ -591,6 +591,148 @@ describe('keyboard editing', () => {
   })
 })
 
+/**
+ * Ordered-list renumbering.
+ *
+ * A numbered list is plain text, so its numbers are only ever what the writer
+ * sees rendered: inserting an item in the middle used to leave two "3." in a
+ * row, and Tab used to carry a sub-item's old number into a fresh child list.
+ * Every case below is a document a writer can actually type, and the expectation
+ * is the text they expect to see afterwards.
+ */
+describe('ordered-list renumbering', () => {
+  it('shifts the tail when an item is inserted in the middle', () => {
+    render(<Host initial={'1. 甲\n2. 乙\n3. 丙'} autoFocus={false} />)
+    select(9, 9)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. 乙\n3. \n4. 丙')
+    expect(editor().selectionStart).toBe(13)
+  })
+
+  it('splits an item in the middle and continues its number', () => {
+    render(<Host initial={'1. 甲乙'} autoFocus={false} />)
+    select(4, 4)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. 乙')
+    expect(editor().selectionStart).toBe(8)
+  })
+
+  it('closes the gap when an empty item ends the list', () => {
+    render(<Host initial={'1. 甲\n2. \n3. 丙'} autoFocus={false} />)
+    select(8, 8)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. 丙')
+    expect(editor().selectionStart).toBe(5)
+  })
+
+  it('renumbers across content nested under an item', () => {
+    // The parser folds "   - 子项" into the item above and keeps reading the
+    // same list, so the scan must walk past it instead of stopping there.
+    render(<Host initial={'1. 甲\n   - 子项\n2. 乙'} autoFocus={false} />)
+    select(4, 4)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. \n   - 子项\n3. 乙')
+  })
+
+  it('renumbers across a fence nested under an item without touching its code', () => {
+    render(<Host initial={'1. 甲\n   ```\n1. evil\n   ```\n2. 乙'} autoFocus={false} />)
+    select(4, 4)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. \n   ```\n1. evil\n   ```\n3. 乙')
+  })
+
+  it('leaves a separate list alone', () => {
+    render(<Host initial={'1. 甲\n2. 乙\n\n段落\n\n1. 丙\n2. 丁'} autoFocus={false} />)
+    select(9, 9)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. 乙\n3. \n\n段落\n\n1. 丙\n2. 丁')
+  })
+
+  it('does not merge two lists separated by a bullet line', () => {
+    // "2. 乙" below the bullet starts a NEW list, so this edit must not touch
+    // its number: the run ends at the first same-indent non-item line.
+    render(<Host initial={'1. 甲\n- 中\n2. 乙'} autoFocus={false} />)
+    select(4, 4)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1. 甲\n2. \n- 中\n2. 乙')
+  })
+
+  it('preserves a hand-written start number', () => {
+    render(<Host initial={'3. 甲\n4. 乙'} autoFocus={false} />)
+    select(9, 9)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('3. 甲\n4. 乙\n5. ')
+  })
+
+  it('continues a marker with four digits', () => {
+    // The continuation pattern used to take 1–3 digits while the parser and the
+    // toolbar took 1–9, so a large number silently stopped continuing.
+    render(<Host initial={'1000. 项'} autoFocus={false} />)
+    select(7, 7)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1000. 项\n1001. ')
+  })
+
+  it('keeps the delimiter each line was written with', () => {
+    render(<Host initial={'1) 甲\n2) 乙'} autoFocus={false} />)
+    select(4, 4)
+    fireEvent.keyDown(editor(), { key: 'Enter' })
+    expect(editor().value).toBe('1) 甲\n2) \n3) 乙')
+  })
+
+  it('restarts a nested list at 1 when Tab indents an item', () => {
+    render(<Host initial={'1. 甲\n2. 乙\n3. 丙'} autoFocus={false} />)
+    select(9, 9)
+    fireEvent.keyDown(editor(), { key: 'Tab' })
+    expect(editor().value).toBe('1. 甲\n  1. 乙\n2. 丙')
+    expect(editor().selectionStart).toBe(11)
+  })
+
+  it('renumbers both lists when Tab joins an existing sub-list', () => {
+    render(<Host initial={'1. 甲\n  1. 子\n2. 乙'} autoFocus={false} />)
+    select(16, 16)
+    fireEvent.keyDown(editor(), { key: 'Tab' })
+    expect(editor().value).toBe('1. 甲\n  1. 子\n  2. 乙')
+    expect(editor().selectionStart).toBe(18)
+  })
+
+  it('renumbers the parent list when Shift+Tab lifts an item out', () => {
+    render(<Host initial={'1. 甲\n  1. 子\n  2. 乙\n2. 丙'} autoFocus={false} />)
+    select(18, 18)
+    fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
+    expect(editor().value).toBe('1. 甲\n  1. 子\n2. 乙\n3. 丙')
+    expect(editor().selectionStart).toBe(16)
+  })
+
+  it('renumbers every touched line when a block is indented', () => {
+    render(<Host initial={'1. 甲\n2. 乙\n3. 丙\n4. 丁'} autoFocus={false} />)
+    select(5, 14)
+    fireEvent.keyDown(editor(), { key: 'Tab' })
+    expect(editor().value).toBe('1. 甲\n  1. 乙\n  2. 丙\n2. 丁')
+    // The selection boundary at a line start stays put, and the end follows the
+    // line it was on — the same contract the plain indent tests pin down.
+    expect(editor().selectionStart).toBe(5)
+    expect(editor().selectionEnd).toBe(18)
+  })
+
+  it('keeps the caret on the item when its number grows a digit', () => {
+    // Outdenting the only child into a list that already ends at 9 makes it 10,
+    // so the caret must follow the extra character.
+    render(<Host initial={'9. 甲\n  1. 乙'} autoFocus={false} />)
+    select(11, 11)
+    fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
+    expect(editor().value).toBe('9. 甲\n10. 乙')
+    expect(editor().selectionStart).toBe(10)
+  })
+
+  it('is a no-op when nothing can move', () => {
+    render(<Host initial={'1. 甲'} autoFocus={false} />)
+    select(4, 4)
+    fireEvent.keyDown(editor(), { key: 'Tab', shiftKey: true })
+    expect(editor().value).toBe('1. 甲')
+  })
+})
+
 describe('save and escape', () => {
   it('saves on Cmd/Ctrl+S and suppresses the browser dialog', () => {
     const onSave = vi.fn()

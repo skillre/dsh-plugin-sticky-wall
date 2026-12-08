@@ -1939,13 +1939,154 @@ try {
   })
   await page.evaluate(`document.body.removeAttribute('data-ds-dark-theme')`)
 
-  // 12. No uncaught errors during the whole interaction.
+  // 12. 0.15.0: ordered-list renumbering and heading spacing, in the real editor
+  //     and on both rendered surfaces.
+  //
+  //     jsdom proves the arithmetic, but only Chrome can prove the editor's
+  //     keydown path, React's state round trip and the computed margins add up to
+  //     what the writer sees — and the heading bug being fixed was that EVERY
+  //     heading had lost its top margin, which is a computed-style fact.
+  const freshButton = await page.evaluate(BUTTON_NAMED('新建'))
+  if (!freshButton) throw new Error('the New button is missing')
+  await page.click(freshButton.x, freshButton.y)
+  await page.wait(600)
+
+  const ladderBody = ['# 一级标题', '正文一行。', '', '## 二级标题', '正文一行。', '', '### 三级标题', '正文一行。', '', '1. 甲', '2. 乙', '3. 丙'].join('\n')
+  await page.evaluate(`(() => {
+    const textarea = document.querySelector('.skw-ed-input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(textarea, ${JSON.stringify(ladderBody)});
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    textarea.focus();
+    const lines = textarea.value.split(String.fromCharCode(10));
+    // Caret at the end of the '2. 乙' item, i.e. after the eleventh line.
+    const offset = lines.slice(0, 11).join(String.fromCharCode(10)).length;
+    textarea.setSelectionRange(offset, offset);
+    return offset;
+  })()`)
+  await page.wait(250)
+  const renumbered = await page.evaluate(`(async () => {
+    const textarea = document.querySelector('.skw-ed-input');
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const lines = textarea.value.split(String.fromCharCode(10));
+    return { tail: lines.slice(-4), caret: textarea.selectionStart };
+  })()`)
+  record('ordered-list-renumbers-in-the-real-editor', {
+    // Inserting between "2. 乙" and "3. 丙" must ship "3. " and move 丙 to 4.
+    ok: JSON.stringify(renumbered.tail) === JSON.stringify(['1. 甲', '2. 乙', '3. ', '4. 丙']),
+    detail: renumbered.tail.join(' | '),
+  })
+
+  const tabbed = await page.evaluate(`(async () => {
+    const textarea = document.querySelector('.skw-ed-input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(textarea, ['1. 甲', '2. 乙', '3. 丙'].join(String.fromCharCode(10)));
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    textarea.focus();
+    const lines = textarea.value.split(String.fromCharCode(10));
+    const offset = lines.slice(0, 2).join(String.fromCharCode(10)).length;
+    textarea.setSelectionRange(offset, offset);
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return textarea.value;
+  })()`)
+  record('tab-restarts-a-nested-ordered-list-in-the-real-editor', {
+    // The reported defect: the child list used to keep the item's old number.
+    ok: tabbed === ['1. 甲', '  1. 乙', '2. 丙'].join('\n'),
+    detail: JSON.stringify(tabbed),
+  })
+
+  await page.evaluate(`(() => {
+    const textarea = document.querySelector('.skw-ed-input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(textarea, ${JSON.stringify(ladderBody)});
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`)
+  await page.wait(250)
+  await page.evaluate(`(() => {
+    const toggle = [...document.querySelectorAll('.skw-sheet-foot button')].find((button) => (button.innerText || '').trim() === '预览');
+    toggle?.click();
+    return !!toggle;
+  })()`)
+  await page.wait(450)
+  const spacing = await page.evaluate(`(() => {
+    const box = document.querySelector('.skw-preview-box');
+    if (!box) return null;
+    const headings = [...box.querySelectorAll('.skw-md-heading')];
+    const read = (heading) => {
+      const style = getComputedStyle(heading);
+      return {
+        level: Number(heading.dataset.level),
+        top: Number.parseFloat(style.marginTop),
+        bottom: Number.parseFloat(style.marginBottom),
+      };
+    };
+    const first = headings[0];
+    const second = headings[1];
+    const firstParagraph = first ? first.nextElementSibling : null;
+    const secondParagraph = second ? second.nextElementSibling : null;
+    return {
+      headings: headings.map(read),
+      gapAboveSecond: second && firstParagraph
+        ? second.getBoundingClientRect().top - firstParagraph.getBoundingClientRect().bottom
+        : null,
+      gapBelowSecond: second && secondParagraph
+        ? secondParagraph.getBoundingClientRect().top - second.getBoundingClientRect().bottom
+        : null,
+    };
+  })()`)
+  const levels = spacing === null ? [] : spacing.headings
+  record('preview-heading-spacing-follows-the-level', {
+    // Level 1 is the outline's first heading, so it stays flush with the pane;
+    // deeper levels step down, and the space above each beats the space below.
+    ok: spacing !== null && levels.length >= 3 &&
+      levels[0]?.level === 1 && levels[0]?.top === 0 &&
+      (levels[1]?.top ?? 0) > (levels[2]?.top ?? 0) &&
+      (levels[1]?.top ?? 0) >= 10 && (levels[2]?.top ?? 0) >= 8 &&
+      (levels[1]?.top ?? 0) > (levels[1]?.bottom ?? 0) &&
+      (spacing.gapAboveSecond ?? 0) > (spacing.gapBelowSecond ?? 0),
+    detail: `tops=${levels.map((entry) => `${entry.level}:${entry.top.toFixed(1)}`).join(',')} gapAbove=${spacing?.gapAboveSecond?.toFixed(1)} gapBelow=${spacing?.gapBelowSecond?.toFixed(1)}`,
+  })
+  const spacingShot = await page.shot('sticky-wall-heading-spacing.png')
+
+  await page.evaluate(`(() => {
+    const edit = [...document.querySelectorAll('.skw-sheet-foot button')].find((button) => (button.innerText || '').trim() === '编辑');
+    edit?.click();
+    return !!edit;
+  })()`)
+  await page.wait(250)
+  const savedLadder = await page.evaluate(`(() => {
+    const save = [...document.querySelectorAll('button')].find((button) => (button.innerText || '').trim() === '保存');
+    save?.click();
+    return !!save;
+  })()`)
+  await page.wait(1500)
+  const cardSpacing = await page.evaluate(`(() => {
+    const card = [...document.querySelectorAll('.skw-note')].find((note) => note.innerText.includes('一级标题'));
+    if (!card) return null;
+    return [...card.querySelectorAll('.skw-md-heading')].map((heading) => ({
+      level: Number(heading.dataset.level),
+      top: Number.parseFloat(getComputedStyle(heading).marginTop),
+    }));
+  })()`)
+  record('saved-card-heading-spacing-matches-the-preview', {
+    // The card and the composer preview share one stylesheet; a rule that leaked
+    // only onto one surface would be visible here.
+    ok: savedLadder === true && cardSpacing !== null && cardSpacing.length >= 3 &&
+      cardSpacing[0]?.top === 0 &&
+      (cardSpacing[1]?.top ?? 0) > (cardSpacing[2]?.top ?? 0) && (cardSpacing[1]?.top ?? 0) >= 10,
+    detail: cardSpacing === null ? 'card missing' : cardSpacing.map((entry) => `${entry.level}:${entry.top.toFixed(1)}`).join(','),
+  })
+
+  // 13. No uncaught errors during the whole interaction.
   const consoleErrors = await page.evaluate(`(() => (window.__skwErrors || []).length)()`)
   record('no-uncaught-errors', { ok: consoleErrors === 0, detail: `${consoleErrors} recorded` })
 
   await writeFile(
     `${evidenceDir}/ui-verification.json`,
-    `${JSON.stringify({ capturedAt: new Date().toISOString(), viewport: '1440x900@2x', locale: 'zh', screenshots: [wallShot, sheetShot, noteShot, archivedShot, canvasShot, lightShot, darkShot], results }, null, 2)}\n`,
+    `${JSON.stringify({ capturedAt: new Date().toISOString(), viewport: '1440x900@2x', locale: 'zh', screenshots: [wallShot, sheetShot, noteShot, archivedShot, canvasShot, lightShot, darkShot, spacingShot], results }, null, 2)}\n`,
     'utf8',
   )
   const failed = results.filter((entry) => entry.ok === false)

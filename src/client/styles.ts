@@ -538,8 +538,27 @@ export const WALL_CSS = `
 .skw-md[data-compact="true"] > *:last-child { margin-bottom: 0; }
 .skw-md .skw-md-p { margin: 0 0 .5em; }
 .skw-md .skw-md-p:last-child { margin-bottom: 0; }
-.skw-md .skw-md-heading { margin: .55em 0 .35em; font-weight: 650; line-height: 1.35; letter-spacing: -.1px; }
-.skw-md .skw-md-heading:first-child { margin-top: 0; }
+/* Space ABOVE a heading is what separates one section from the block before it,
+   and it grows with the level so depth reads vertically as well as by indent.
+   Space BELOW stays small on purpose: a heading belongs to the content it
+   introduces, so it sits closer to its first paragraph than to the section
+   above. Measured on a 13px card body: 14.6/4.4px at level 1 down to 8.1/3.9px
+   at level 6, against 6.5/4.5px for every level before this change. */
+.skw-md .skw-md-heading { margin: .55em 0 .3em; font-weight: 650; line-height: 1.4; letter-spacing: -.1px; }
+.skw-md .skw-md-heading[data-level="1"] { margin-top: 1em; }
+.skw-md .skw-md-heading[data-level="2"] { margin-top: .88em; }
+.skw-md .skw-md-heading[data-level="3"] { margin-top: .8em; }
+.skw-md .skw-md-heading[data-level="4"] { margin-top: .72em; }
+.skw-md .skw-md-heading[data-level="5"] { margin-top: .66em; }
+.skw-md .skw-md-heading[data-level="6"] { margin-top: .62em; }
+/* Only the outline's FIRST heading sits flush with the card's top edge.
+   The previous rule was a bare ".skw-md .skw-md-heading:first-child" reset, and
+   it stopped working when the outline grouped blocks into sections: a heading is
+   the first child of its OWN section, so EVERY heading matched and lost its top
+   margin — which is why all six levels were separated from the text above by
+   nothing but the previous paragraph's margin. */
+.skw-md > .skw-md-section:first-child > .skw-md-heading:first-child,
+.skw-md > .skw-md-heading:first-child { margin-top: 0; }
 .skw-md h3.skw-md-heading { font-size: 1.12em; }
 .skw-md h4.skw-md-heading { font-size: 1.04em; }
 .skw-md h5.skw-md-heading, .skw-md h6.skw-md-heading { font-size: 1em; }

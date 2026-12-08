@@ -23,7 +23,10 @@
  *    changes and restores the caret afterwards, so formatting never eats the
  *    caret or the focus.
  * 4. **Tab indent and Enter continuation** — the two textarea habits every writer
- *    expects, both IME-guarded.
+ *    expects, both IME-guarded. An ordered list also keeps its own numbering
+ *    honest: inserting an item in the middle shifts every later item, and a
+ *    Tab/Shift+Tab move renumbers both the run it left and the run it joined
+ *    (see "Ordered-list renumbering" below).
  *
  * The indentation contract is shared with `src/markdown-parse.ts` and must stay
  * in sync with it: one nesting level is {@link INDENT_WIDTH} spaces, a line's
@@ -223,7 +226,7 @@ interface LineSpan {
 }
 
 /**
- * Rewrite every line the selection touches, then map the caret back.
+ * Rewrite every line of an explicit range, then map the caret back.
  *
  * The mapping is the whole point: a line prefix shifts everything after it. Two
  * cases make the naive "add the delta" wrong:
@@ -236,21 +239,28 @@ interface LineSpan {
  * - A selection boundary at a line start must stay put, so indenting or
  *   bullet-prefixing three selected lines keeps all three selected — marker
  *   included — instead of starting one character into the first line.
+ *
+ * The range is a parameter, not derived from the selection, because the
+ * ordered-list renumberer edits lines the selection does not touch: inserting an
+ * item renumbers the tail BELOW the caret, and indenting one renumbers both the
+ * run it left and the run it joined. `rewrite` receives the ABSOLUTE line index
+ * so those callers can address lines by position.
  */
-function rewriteLines(
+function rewriteRange(
   value: string,
   start: number,
   end: number,
-  rewrite: (line: string, index: number) => string,
+  range: { from: number; to: number },
+  rewrite: (line: string, absoluteIndex: number) => string,
 ): CaretEdit {
-  const range = touchedLines(value, start, end)
   const lines = value.slice(range.from, range.to).split('\n')
   const spans: LineSpan[] = []
   const out: string[] = []
   let consumed = 0
+  const firstIndex = lineIndexOf(value, range.from)
 
-  lines.forEach((line, index) => {
-    const next = rewrite(line, index)
+  lines.forEach((line, offset) => {
+    const next = rewrite(line, firstIndex + offset)
     const from = range.from + consumed
     spans.push({ from, to: from + line.length, delta: next.length - line.length })
     consumed += line.length + 1
@@ -277,6 +287,16 @@ function rewriteLines(
   const nextValue = value.slice(0, range.from) + out.join('\n') + value.slice(range.to)
   const caret = clampRange(nextValue, mapPosition(start), mapPosition(end))
   return { value: nextValue, start: caret.start, end: caret.end }
+}
+
+/** Rewrite every line the selection touches, then map the caret back. */
+function rewriteLines(
+  value: string,
+  start: number,
+  end: number,
+  rewrite: (line: string, index: number) => string,
+): CaretEdit {
+  return rewriteRange(value, start, end, touchedLines(value, start, end), rewrite)
 }
 
 /** Leading horizontal whitespace of a line. */
@@ -638,7 +658,9 @@ const INDENT_STEP = INDENT_WIDTH
  * whitespace, which Markdown reads as content.
  */
 function indentSelection(value: string, start: number, end: number, direction: 1 | -1): CaretEdit {
-  return rewriteLines(value, start, end, (line) => {
+  const range = touchedLines(value, start, end)
+  const before = value.split('\n')
+  const edit = rewriteRange(value, start, end, range, (line) => {
     // Nothing to indent, and a whitespace-only line must stay byte-empty.
     if (line.trim() === '') return line
     const prefix = leadingSpace(line)
@@ -667,38 +689,368 @@ function indentSelection(value: string, start: number, end: number, direction: 1
     const level = Math.ceil(columns / INDENT_STEP)
     return `${atLevel(Math.max(0, level - 1))}${body}`
   })
+  // A move changes which list an ordered item belongs to, so both the list it
+  // left and the list it joined restate their numbers (see
+  // `renumberAfterIndent`). Skipped when nothing moved — a no-op Shift+Tab on a
+  // flush line must not rewrite numbers either.
+  if (edit.value === value) return edit
+  return renumberAfterIndent(before, edit, lineIndexOf(value, range.from), lineIndexOf(value, range.to))
+}
+
+/** One fenced code block: its opening line, its last line, and its indent. */
+interface FenceSpan {
+  start: number
+  end: number
+  /** Leading columns of the OPENING fence. */
+  indent: number
 }
 
 /**
- * Mark every line that belongs to a fenced code block, fences included.
+ * Group every fenced code block into a span, keyed by line.
  *
  * Mirrors the parser exactly: the opening fence is matched on the
  * whitespace-stripped line, and the closing fence must use the same character
- * and be at least as long as the opening one. An unterminated fence still marks
+ * and be at least as long as the opening one. An unterminated fence still owns
  * its lines — the writer is mid-typing and Enter must already behave.
+ *
+ * The ordered-list renumberer needs more than a boolean: a fence indented under
+ * a list item is CONTENT of that item (the parser folds it into the item), so
+ * the scan has to skip the whole block; a fence at the run's own indent ends the
+ * list. `indent` is what makes that distinction.
  */
-function fenceLines(lines: readonly string[]): boolean[] {
-  const marked = lines.map(() => false)
-  let open: { char: string; length: number } | null = null
+function fenceSpans(lines: readonly string[]): (FenceSpan | null)[] {
+  const spanOf: (FenceSpan | null)[] = lines.map(() => null)
+  let open: { span: FenceSpan; char: string; length: number } | null = null
   lines.forEach((line, index) => {
-    const body = line.trimStart()
-    const match = FENCE_OPEN.exec(body)
-    const marker = match?.[1] ?? ''
+    const marker = FENCE_OPEN.exec(line.trimStart())?.[1] ?? ''
     if (open === null) {
       if (marker !== '') {
-        open = { char: marker.charAt(0), length: marker.length }
-        marked[index] = true
+        const span: FenceSpan = { start: index, end: index, indent: columnsOf(leadingSpace(line)) }
+        open = { span, char: marker.charAt(0), length: marker.length }
+        spanOf[index] = span
       }
       return
     }
-    marked[index] = true
+    spanOf[index] = open.span
+    open.span.end = index
     if (marker !== '' && marker.charAt(0) === open.char && marker.length >= open.length) open = null
   })
-  return marked
+  return spanOf
 }
 
 /** A fence run: three or more backticks or tildes, as the parser reads it. */
 const FENCE_OPEN = /^(`{3,}|~{3,})/
+
+// ---------------------------------------------------------------------------
+// Ordered-list renumbering.
+//
+// A numbered list is plain text, so nothing renumbers it for the writer:
+// inserting an item in the middle leaves two "3." in a row, and indenting one
+// carries its old number into a fresh child list ("  2." instead of "  1.").
+// The renderer turns the source into `<ol start=N>` and lets the browser count
+// from there, so the source numbers ARE the visible numbers: a duplicate or a
+// gap is a visible defect.
+//
+// The unit is a RUN: the ordered items ONE list owns. Its rules are copied from
+// `src/markdown-parse.ts` rather than invented, because a renumber that
+// disagrees with the parser changes a list it did not understand:
+//
+// - items share a leading-indent COLUMN count (a tab advances to the next
+//   `INDENT_WIDTH` boundary, exactly like the parser's `toLine`);
+// - a deeper-indented line belongs to the item above it, so the scan walks past
+//   it instead of stopping;
+// - a same-indent non-item line, a shallower line, or `base + 1` (off the grid,
+//   which the parser also refuses to fold in) ends the run;
+// - blank lines are transparent: the next non-blank line decides;
+// - a fence indented under an item is that item's content and is skipped whole,
+//   while a fence at the run's own indent ends it.
+//
+// Only the marker's digits change: the indent bytes, the `.`/`)` delimiter and
+// every character after the marker are preserved byte for byte.
+// ---------------------------------------------------------------------------
+
+/** One numbered marker inside a run. */
+interface OrderedItem {
+  /** Absolute line index in the document. */
+  index: number
+  number: number
+  /** `.` or `)`, preserved on every rewrite. */
+  delimiter: string
+}
+
+/** The ordered items one list owns, in document order. */
+interface OrderedRun {
+  /** Leading columns every item of the run shares. */
+  indent: number
+  items: OrderedItem[]
+}
+
+/** The 0-based index of the line that contains `position`. */
+function lineIndexOf(value: string, position: number): number {
+  const at = Math.min(Math.max(0, position), value.length)
+  let index = 0
+  for (let cursor = 0; cursor < at; cursor += 1) {
+    if (value.charCodeAt(cursor) === 10) index += 1
+  }
+  return index
+}
+
+/** The character offset every line starts at, index 0 first. */
+function lineOffsets(value: string): number[] {
+  const offsets = [0]
+  for (let cursor = 0; cursor < value.length; cursor += 1) {
+    if (value.charCodeAt(cursor) === 10) offsets.push(cursor + 1)
+  }
+  return offsets
+}
+
+/** The ordered marker on one line, or null when the line is not an item. */
+function orderedItemAt(lines: readonly string[], index: number): OrderedItem | null {
+  const line = lines[index]
+  if (line === undefined) return null
+  const match = ORDERED_MARKER.exec(line)
+  if (match === null) return null
+  return { index, number: Number(match[2] ?? '0'), delimiter: match[3] ?? '.' }
+}
+
+/**
+ * The run that contains `index`, or null when that line is not an item.
+ *
+ * `fences` is the {@link fenceSpans} map of the same lines. A fence indented
+ * under an item is content of that item, so the scan jumps from its opening
+ * line to the line after its close; a fence at the run's own indent or
+ * shallower ends the run, because the parser ends the list there too.
+ */
+function orderedRunAt(
+  lines: readonly string[],
+  index: number,
+  fences?: readonly (FenceSpan | null)[],
+): OrderedRun | null {
+  if (fences?.[index] != null) return null
+  const seed = orderedItemAt(lines, index)
+  if (seed === null) return null
+  const base = columnsOf(leadingSpace(lines[index] ?? ''))
+
+  // Walk up to the run's first item. Blank lines are transparent, and a deeper
+  // line belongs to the item ABOVE the blank, so both are stepped over.
+  let first = index
+  let cursor = index - 1
+  while (cursor >= 0) {
+    const span = fences?.[cursor] ?? null
+    if (span !== null) {
+      if (span.indent >= base + INDENT_WIDTH) {
+        cursor = span.start - 1
+        continue
+      }
+      break
+    }
+    const text = lines[cursor] ?? ''
+    if (text.trim() === '') {
+      cursor -= 1
+      continue
+    }
+    const indent = columnsOf(leadingSpace(text))
+    if (indent === base) {
+      if (orderedItemAt(lines, cursor) === null) break
+      first = cursor
+      cursor -= 1
+      continue
+    }
+    if (indent > base) {
+      cursor -= 1
+      continue
+    }
+    break
+  }
+
+  // Walk down from the first item, collecting every sibling marker.
+  const items: OrderedItem[] = []
+  cursor = first
+  while (cursor < lines.length) {
+    const span = fences?.[cursor] ?? null
+    if (span !== null) {
+      if (span.indent >= base + INDENT_WIDTH) {
+        cursor = span.end + 1
+        continue
+      }
+      break
+    }
+    const text = lines[cursor] ?? ''
+    if (text.trim() === '') {
+      cursor += 1
+      continue
+    }
+    const indent = columnsOf(leadingSpace(text))
+    if (indent === base) {
+      const item = orderedItemAt(lines, cursor)
+      if (item === null) break
+      items.push(item)
+      cursor += 1
+      continue
+    }
+    if (indent > base) {
+      cursor += 1
+      continue
+    }
+    break
+  }
+
+  return items.length === 0 ? null : { indent: base, items }
+}
+
+/** Replace one line's marker number, keeping indent, delimiter and gap. */
+function withOrderedNumber(line: string, number: number): string {
+  const match = ORDERED_MARKER.exec(line)
+  if (match === null) return line
+  const indent = match[1] ?? ''
+  const digits = match[2] ?? ''
+  const delimiter = match[3] ?? '.'
+  const gap = match[0].slice(indent.length + digits.length + delimiter.length)
+  return `${indent}${number}${delimiter}${gap}${line.slice(match[0].length)}`
+}
+
+/**
+ * Apply new numbers to specific lines and map the caret through the deltas.
+ *
+ * The range spans every rewritten line, so {@link rewriteRange}'s per-line
+ * mapping covers the digit-length changes a renumber can cause (`9.` -> `10.`).
+ */
+function renumberLines(
+  value: string,
+  start: number,
+  end: number,
+  numbers: ReadonlyMap<number, number>,
+): CaretEdit {
+  if (numbers.size === 0) return { value, start, end }
+  const lines = value.split('\n')
+  const offsets = lineOffsets(value)
+  let first = Number.POSITIVE_INFINITY
+  let last = -1
+  for (const index of numbers.keys()) {
+    if (index < first) first = index
+    if (index > last) last = index
+  }
+  if (last < 0 || first >= lines.length) return { value, start, end }
+  const from = offsets[first] ?? 0
+  const range = { from, to: (offsets[last] ?? from) + (lines[last] ?? '').length }
+  return rewriteRange(value, start, end, range, (line, absolute) => {
+    const number = numbers.get(absolute)
+    return number === undefined ? line : withOrderedNumber(line, number)
+  })
+}
+
+/**
+ * Enter: the new item takes the previous number + 1 and every later item of the
+ * run follows it. Earlier items are left alone, so a list the writer started at
+ * `3.` keeps its own start value.
+ */
+function renumberTail(value: string, caret: number): CaretEdit {
+  const lines = value.split('\n')
+  const index = lineIndexOf(value, caret)
+  const run = orderedRunAt(lines, index, fenceSpans(lines))
+  if (run === null) return { value, start: caret, end: caret }
+  const position = run.items.findIndex((item) => item.index === index)
+  const anchor = run.items[position]
+  if (anchor === undefined) return { value, start: caret, end: caret }
+  const numbers = new Map<number, number>()
+  for (let next = position + 1; next < run.items.length; next += 1) {
+    const item = run.items[next]
+    if (item !== undefined) numbers.set(item.index, anchor.number + (next - position))
+  }
+  return renumberLines(value, caret, caret, numbers)
+}
+
+/**
+ * Enter on an empty item: the marker line is gone, so the numbers below it close
+ * the gap. A run that lost its OWN first item restarts at 1; otherwise it keeps
+ * the start value it was written with.
+ */
+function renumberAfterDrop(edit: CaretEdit, run: OrderedRun | null, dropped: number): CaretEdit {
+  if (run === null) return edit
+  const head = run.items[0]
+  if (head === undefined) return edit
+  const survivors = run.items.filter((item) => item.index !== dropped)
+  if (survivors.length === 0) return edit
+  const start = head.index === dropped ? 1 : head.number
+  const numbers = new Map<number, number>()
+  survivors.forEach((item, position) => {
+    numbers.set(item.index > dropped ? item.index - 1 : item.index, start + position)
+  })
+  return renumberLines(edit.value, edit.start, edit.end, numbers)
+}
+
+/**
+ * Tab / Shift+Tab: both lists the move touched restate their numbers.
+ *
+ * The SOURCE run loses the moved items and compacts; it keeps its own start
+ * value unless the item that carried it moved away, in which case it restarts at
+ * 1. The DESTINATION run is the one the moved items joined: it keeps the number
+ * of its first item when that item stayed, and starts at 1 when the first item
+ * is itself part of the move — that is the reported expectation, "an ordered
+ * list nested by Tab restarts at 1".
+ *
+ * A line counts as moved only when its indent actually changed. Shift+Tab on a
+ * flush line is a no-op, and a mixed selection must not renumber lines that
+ * stayed put.
+ */
+function renumberAfterIndent(
+  before: readonly string[],
+  result: CaretEdit,
+  from: number,
+  to: number,
+): CaretEdit {
+  const after = result.value.split('\n')
+  // Indentation never changes the line count; a mismatch means the document was
+  // transformed by something else and the line indices below are not trustworthy.
+  if (before.length !== after.length) return result
+
+  const moved = new Set<number>()
+  for (let index = from; index <= to; index += 1) {
+    if (columnsOf(leadingSpace(before[index] ?? '')) !== columnsOf(leadingSpace(after[index] ?? ''))) {
+      moved.add(index)
+    }
+  }
+  if (moved.size === 0) return result
+
+  const fencesBefore = fenceSpans(before)
+  const fencesAfter = fenceSpans(after)
+  const numbers = new Map<number, number>()
+
+  // Source runs: every run that lost an item compacts around the gap.
+  const sources = new Map<number, OrderedRun>()
+  for (const index of moved) {
+    const run = orderedRunAt(before, index, fencesBefore)
+    if (run === null) continue
+    sources.set(run.items[0]?.index ?? index, run)
+  }
+  for (const run of sources.values()) {
+    const head = run.items[0]
+    if (head === undefined) continue
+    const survivors = run.items.filter((item) => !moved.has(item.index))
+    if (survivors.length === 0) continue
+    const start = moved.has(head.index) ? 1 : head.number
+    survivors.forEach((item, position) => numbers.set(item.index, start + position))
+  }
+
+  // Destination runs: each group of moved items now lives in one of these.
+  const destinations = new Map<number, OrderedRun>()
+  for (const index of moved) {
+    const run = orderedRunAt(after, index, fencesAfter)
+    if (run === null) continue
+    destinations.set(run.items[0]?.index ?? index, run)
+  }
+  for (const run of destinations.values()) {
+    const head = run.items[0]
+    if (head === undefined) continue
+    // A head that was renumbered as a SOURCE survivor already carries the value
+    // the destination list must start from: the sub-list may have lost its first
+    // item to Tab while another item moved into it (`numbers.get`).
+    const start = moved.has(head.index) ? 1 : (numbers.get(head.index) ?? head.number)
+    run.items.forEach((item, position) => numbers.set(item.index, start + position))
+  }
+
+  return renumberLines(result.value, result.start, result.end, numbers)
+}
 
 /** A table divider cell row, matched the way the parser matches it. */
 const TABLE_DIVIDER = /^\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*$/
@@ -751,7 +1103,7 @@ const QUOTE_PREFIX = /^(?:>[ \t]?)+/
 // marker on purpose: "-" alone is a divider candidate, "- " starts a list.
 const CONTINUE_TODO = /^([ \t]*)([-*+])[ \t]+\[[ xX]\][ \t]+/
 const CONTINUE_BULLET = /^([ \t]*)([-*+])[ \t]+/
-const CONTINUE_ORDERED = /^([ \t]*)(\d{1,3})([.)])[ \t]+/
+const CONTINUE_ORDERED = /^([ \t]*)(\d{1,9})([.)])[ \t]+/
 
 /** Insert exactly one newline, replacing any selection: the browser's own Enter. */
 function plainNewline(value: string, start: number, end: number): CaretEdit {
@@ -783,13 +1135,14 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
   const line = lineBounds(value, start)
   const text = value.slice(line.from, line.to)
   const lines = value.split('\n')
+  const fences = fenceSpans(lines)
   const index = value.slice(0, line.from).split('\n').length - 1
 
   // ---- Fenced code --------------------------------------------------------
   // A fence owns its newlines. Continuing a list or quote marker inside one
   // injected Markdown syntax into the user's code, which is a data bug, not a
   // convenience. Enter there is a plain newline, nothing else.
-  if (fenceLines(lines)[index] === true) return plainNewline(value, start, end)
+  if (fences[index] !== null) return plainNewline(value, start, end)
 
   const body = text.slice(leadingSpace(text).length)
 
@@ -824,7 +1177,10 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
       if (itemBody.trim() === '') {
         // Standard editor behaviour: Enter on an empty item leaves the list
         // instead of stacking another empty bullet nobody will ever fill in.
-        return dropMarkerLine(value, line.from, line.to)
+        const dropped = dropMarkerLine(value, line.from, line.to)
+        if (ordered === null) return dropped
+        // The item is gone, so the numbers below it close the gap.
+        return renumberAfterDrop(dropped, orderedRunAt(lines, index, fences), index)
       }
       // The new item copies the parent's prefix BYTE FOR BYTE, so it has the same
       // level AND the same kind of indentation: a tab-indented note keeps tabs, a
@@ -841,7 +1197,10 @@ function continueLine(value: string, start: number, end: number): CaretEdit | nu
             : `${indent}${Number(ordered?.[2] ?? '1') + 1}${ordered?.[3] ?? '.'} `
       const insert = `\n${nextMarker}`
       const caret = start + insert.length
-      return { value: value.slice(0, start) + insert + value.slice(end), start: caret, end: caret }
+      const next = { value: value.slice(0, start) + insert + value.slice(end), start: caret, end: caret }
+      // An ordered item owns the numbers of everything after it, so inserting in
+      // the middle must shift the tail instead of leaving two "3." in a row.
+      return ordered === null ? next : renumberTail(next.value, next.start)
     }
   }
 

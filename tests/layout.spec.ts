@@ -163,6 +163,20 @@ describe('layout geometry', () => {
     const sectioned = makeNote({ body: `## 小节\n\n${paragraphs}` })
     expect(estimateHeight(sectioned, 'sm')).toBeGreaterThan(estimateHeight(flush, 'sm'))
   })
+
+  it('counts the vertical air a heading level adds', () => {
+    // The stylesheet gives level 1 a full em of space above it and level 6 only
+    // .62em, and every heading keeps a .3em bottom. The estimate has to include
+    // that air: it is what the tidy pass packs on, and a heading-heavy note is
+    // the case where an under-estimate leaves cards overlapping.
+    const plain = makeNote({ body: '一\n二\n三' })
+    const ladder = makeNote({ body: '# 一\n## 二\n### 三' })
+    expect(estimateHeight(ladder, 'sm')).toBeGreaterThan(estimateHeight(plain, 'sm'))
+
+    const shallow = makeNote({ body: '# 一' })
+    const deep = makeNote({ body: '###### 一' })
+    expect(estimateHeight(shallow, 'sm')).toBeGreaterThanOrEqual(estimateHeight(deep, 'sm'))
+  })
 })
 
 describe('tidy arrangement', () => {

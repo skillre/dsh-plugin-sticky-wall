@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.0
+
+### Minor Changes
+
+- Keep an ordered list's numbers honest while it is edited, and give every heading level its own vertical spacing.
+
+  **Why.** Two editor habits were only half-implemented. Pressing Enter in the middle of a numbered list left two `3.` in a row, because the continuation read only the current line's number, and ending an empty item left a gap (`1. 3.`). Indenting an item with Tab carried its old number into the new child list (`  2.` instead of `  1.`). Separately, every heading in the preview had lost its top margin: the `:first-child` reset written for a card's very first heading started matching EVERY heading once 0.9.10 grouped blocks into outline sections. All six levels therefore sat 6.5px from the block above — the same gap as two paragraphs — and 4.5px from the text below, so a heading read as another bold line rather than the start of a section.
+
+  **What changed.** The editor now understands an ordered list's **run** — the items one list owns — using the parser's own rules: items share a leading-indent column count, deeper lines belong to the item above, blank lines are transparent, and a fence indented under an item is skipped whole while a fence at the run's indent ends it. Structural edits restate the numbers of the affected runs. Enter shifts the tail by one; Enter on an empty item closes the gap; Tab and Shift+Tab renumber both the run the item left (which compacts, keeping its hand-written start unless the item that carried it moved) and the run it joined (which restarts at 1 when its first item moved in). Untouched runs are never rewritten, and the caret is mapped through the digit-length changes (`9.` to `10.`). `CONTINUE_ORDERED` now accepts 1–9 digits like the parser and the toolbar, so a four-digit marker keeps continuing.
+
+  The heading rules scope the first-child reset to the outline's first heading and set the space above a heading per level (`1em` at level 1 down to `.62em` at level 6, `.3em` below, line height 1.4). A heading now belongs to the text it introduces while its section is separated from the block above. The Host's height estimate charges the same per-level margins, so a tidied wall still packs on an honest height.
+
+  **Compatibility.** No data, storage, protocol or DSH API change. The editor work is pure client-side text editing; the spacing change is stylesheet-only plus the Host estimate that mirrors it, and the preview pane and the card share one set of rules. README (both languages) and the 0.15 design document were updated.
+
 ## 0.14.0
 
 ### Minor Changes

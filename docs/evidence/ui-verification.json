@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-07T15:18:00.247Z",
+  "capturedAt": "2026-12-08T14:35:53.284Z",
   "viewport": "1440x900@2x",
   "locale": "zh",
   "screenshots": [
@@ -9,7 +9,8 @@
     "docs/evidence/sticky-wall-archived.png",
     "docs/evidence/sticky-wall-canvas.png",
     "docs/evidence/sticky-wall-light.png",
-    "docs/evidence/sticky-wall-dark.png"
+    "docs/evidence/sticky-wall-dark.png",
+    "docs/evidence/sticky-wall-heading-spacing.png"
   ],
   "results": [
     {
@@ -195,7 +196,7 @@
     {
       "check": "canvas-positions-cards-absolutely",
       "ok": true,
-      "detail": "left=178.2px top=206.8px transform=rotate(-0.5deg) id=afa28cc9-3932-45a3-a480-8ec29e07b397"
+      "detail": "left=-110.4px top=153.5px transform=rotate(-0.9deg) id=89b7e234-3404-4331-89ba-89b8514b8154"
     },
     {
       "check": "canvas-tidy-repacks-the-wall",
@@ -210,42 +211,42 @@
     {
       "check": "canvas-camera-frames-the-wall-centre",
       "ok": true,
-      "detail": "offset=(0,-32)px inside=true transform=translate3d(103.5px, 825.5px, 0px) scale(1)"
+      "detail": "offset=(-1,-31)px inside=true transform=translate3d(180px, 92.5px, 0px) scale(1)"
     },
     {
       "check": "canvas-camera-is-a-transform-not-scroll",
       "ok": true,
-      "detail": "transform=translate3d(103.5px, 825.5px, 0px) scale(1) overflow=hidden scroll=0"
+      "detail": "transform=translate3d(180px, 92.5px, 0px) scale(1) overflow=hidden scroll=0"
     },
     {
       "check": "canvas-drag-persists-placement",
       "ok": true,
-      "detail": "121.5px,-641.3px -> 217.5px,-812.5px"
+      "detail": "608.3px,56.9px -> 704.3px,-80.2px"
     },
     {
       "check": "canvas-drag-keeps-rotation",
       "ok": true,
-      "detail": "rotate(-0.5deg)"
+      "detail": "rotate(-0.9deg)"
     },
     {
       "check": "canvas-drag-on-paper-pans-the-camera",
       "ok": true,
-      "detail": "(103.5,825.5) -> (223.5,765.5) cursor=grab"
+      "detail": "(180,92.5) -> (300,32.5) cursor=grab"
     },
     {
       "check": "canvas-wheel-zoom-keeps-the-pointer-anchored",
       "ok": true,
-      "detail": "zoom 1.000 -> 1.396, world point (-23.5,-85.5) -> (-23.5,-85.5)"
+      "detail": "zoom 1.000 -> 1.396, world point (-100.0,647.5) -> (-100.0,647.5)"
     },
     {
       "check": "canvas-reset-frames-the-whole-wall",
       "ok": true,
-      "detail": "zoom=100% offset=(0,-32) fits=true"
+      "detail": "zoom=100% offset=(-1,-31) fits=true"
     },
     {
       "check": "canvas-large-wall-is-a-centred-cluster",
       "ok": true,
-      "detail": "14 cards (seeded 14), overlaps=0, offset=(1,-33), ratio=1.45, zoom=64%, fits=true, behindDock=0, world=1666x1151"
+      "detail": "14 cards (seeded 14), overlaps=0, offset=(1,-33), ratio=1.45, zoom=64%, fits=true, behindDock=0, world=1664x1151"
     },
     {
       "check": "canvas-centrepiece-is-at-the-middle",
@@ -275,7 +276,7 @@
     {
       "check": "centre-capture-lands-visible-and-clear-of-the-field",
       "ok": true,
-      "detail": "onScreen=true inReserve=false distance=732px cardsOverField=0/15 zoom=0.64"
+      "detail": "onScreen=true inReserve=false distance=608px cardsOverField=0/15 zoom=0.64"
     },
     {
       "check": "no-card-covers-the-centrepiece",
@@ -326,6 +327,26 @@
       "check": "theme-switches-note-palette",
       "ok": true,
       "detail": "light rgb(230, 241, 253)/rgb(27, 53, 80) -> dark rgb(31, 51, 70)/rgb(214, 232, 250)"
+    },
+    {
+      "check": "ordered-list-renumbers-in-the-real-editor",
+      "ok": true,
+      "detail": "1. 甲 | 2. 乙 | 3.  | 4. 丙"
+    },
+    {
+      "check": "tab-restarts-a-nested-ordered-list-in-the-real-editor",
+      "ok": true,
+      "detail": "\"1. 甲\\n  1. 乙\\n2. 丙\""
+    },
+    {
+      "check": "preview-heading-spacing-follows-the-level",
+      "ok": true,
+      "detail": "tops=1:0.0,2:11.9,3:10.4 gapAbove=11.9 gapBelow=4.0"
+    },
+    {
+      "check": "saved-card-heading-spacing-matches-the-preview",
+      "ok": true,
+      "detail": "1:0.0,2:11.9,3:10.4"
     },
     {
       "check": "no-uncaught-errors",

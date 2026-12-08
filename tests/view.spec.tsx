@@ -630,6 +630,39 @@ describe('heading hierarchy in the preview', () => {
     const deepest = (indentOf(5) as number) * bodySize
     expect(deepest).toBeLessThan(WIDTH_PX.sm / 2)
   })
+
+  const marginTopOf = (level: number): number | null => {
+    const rule = new RegExp(
+      `\\.skw-md \\.skw-md-heading\\[data-level="${level}"\\] \\{ margin-top: ([\\d.]+)em; \\}`,
+    ).exec(mdBlock)
+    return rule === null ? null : Number(rule[1])
+  }
+
+  it('gives every level air above it and keeps it closer to its own content', () => {
+    // Regression: every heading's top margin was reset to 0 by a `:first-child`
+    // rule that started matching EVERY heading once blocks were grouped into
+    // outline sections. Space above is what separates one section from the block
+    // before it, and it has to shrink with depth so the hierarchy reads
+    // vertically as well as by indent.
+    expect([1, 2, 3, 4, 5, 6].map(marginTopOf)).toEqual([1, 0.88, 0.8, 0.72, 0.66, 0.62])
+    const base = /\.skw-md \.skw-md-heading \{ margin: [\d.]+em 0 ([\d.]+)em;/.exec(mdBlock)
+    expect(base).not.toBeNull()
+    const below = Number(base?.[1])
+    expect(below).toBe(0.3)
+    // A heading introduces the block under it, so the gap ABOVE wins.
+    for (const above of [1, 0.88, 0.8, 0.72, 0.66, 0.62]) expect(above).toBeGreaterThan(2 * below)
+  })
+
+  it('resets the top margin of the outline\'s first heading only', () => {
+    // The old rule was a bare `.skw-md .skw-md-heading:first-child`; this pins
+    // the scoped replacement and keeps the unscoped one from coming back.
+    expect(mdBlock).not.toMatch(/\.skw-md \.skw-md-heading:first-child/)
+    expect(mdBlock).toContain('.skw-md > .skw-md-section:first-child > .skw-md-heading:first-child')
+  })
+
+  it('sets a heading line height a wrapped title can breathe in', () => {
+    expect(mdBlock).toMatch(/\.skw-md \.skw-md-heading \{[^}]*line-height: 1\.4;/)
+  })
 })
 
 describe('note card layout', () => {

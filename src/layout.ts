@@ -241,6 +241,25 @@ function bodyLines(body: string, columnsPerLine: number): number {
  */
 const HEADING_INDENT_COLUMNS = (0.7 * 13) / 7.1
 
+/**
+ * Lines a heading's own top/bottom margins occupy, per level.
+ *
+ * Mirrors the `.skw-md-heading[data-level]` rules in `src/client/styles.ts` — a
+ * top margin that shrinks with depth (.62em–1em) plus a .3em bottom — and
+ * charges them in the 19px line unit {@link estimateHeight} counts. Every value
+ * is rounded UP: overstating a card only leaves a little air, while understating
+ * it packs the next card on top of this one, which a tidy pass cannot recover
+ * from.
+ */
+const HEADING_MARGIN_LINES: Readonly<Record<number, number>> = Object.freeze({
+  1: 1.05,
+  2: 0.9,
+  3: 0.8,
+  4: 0.75,
+  5: 0.7,
+  6: 0.7,
+})
+
 /** Lines one block occupies, including the block spacing around it. */
 function blockLines(block: Block, columnsPerLine: number): number {
   switch (block.kind) {
@@ -261,8 +280,11 @@ function blockLines(block: Block, columnsPerLine: number): number {
       return rows * 1.25 + 0.6
     }
     case 'heading':
-      // One line plus its own top/bottom margins.
-      return Math.max(1, Math.ceil(columns(block.text) / columnsPerLine)) + 0.55
+      // The heading's own lines plus the vertical air its level adds.
+      return (
+        Math.max(1, Math.ceil(columns(block.text) / columnsPerLine)) +
+        (HEADING_MARGIN_LINES[block.level] ?? 0.7)
+      )
     case 'quote':
     case 'paragraph':
       return paragraphLines(block.kind === 'quote' ? blockText(block) : block.text, columnsPerLine, 0) +
