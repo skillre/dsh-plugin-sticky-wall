@@ -1,6 +1,6 @@
 # @skillre/dsh-plugin-sticky-wall · Sticky Wall
 
-> Status: experimental · for DSH `0.2.2-rc.1`
+> Status: experimental · for DSH `0.4.0-alpha.1`
 
 A sticky-note wall in the DSH left sidebar: capture a passing idea, a piece of temporary work, or a short reminder, and place it on the board **like a real sticky on a desk** — drag it, resize it, tidy the whole wall in one click, and **draw a line between related notes**. Bodies are written in **Markdown** and rendered right on the card. The Host persists both the notes and their placement, and **every note is a real Markdown file**: position and content survive a DSH restart, and you can open, search or back them up in any editor with DSH closed.
 
@@ -179,10 +179,13 @@ The install path was verified end to end: derive the spec from the live index, i
 - "Clear archive" is a permanent, irreversible delete.
 - Batch archive/delete is all-or-nothing: one unknown id in the request rejects the whole batch.
 - Files in the notes directory other than notes (a name that is not a valid `<id>.md`, a subdirectory, a stray `*.md.tmp`) are ignored rather than imported, with `links.json` as the one intentional exception; a temp file stranded by an interrupted write costs a little disk and never becomes a duplicate note.
-- Verified only against DSH `0.2.2-rc.1`; no other DSH line is claimed.
+- Verified against DSH `0.4.0-alpha.1`; no other DSH line is claimed.
 
 ## Compatibility
 
+`engines.dsh` is only an install declaration, **not** compatibility evidence. This section records the DSH versions actually mounted, the verification date and the checks.
+
+- **DSH `0.4.0-alpha.1`** (2026-12-24, isolated `DSH_HOME`): `npm run check` (typecheck, 638 tests, pack check) passed; after packing the tarball, installing it into a throwaway profile and booting the real Web app, all 68 browser UI checks passed, including the sidebar entry, note create/edit/archive, links, drag, zoom and theme switching, with 0 uncaught errors.
 
 ## Development
 

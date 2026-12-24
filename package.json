@@ -8,7 +8,7 @@
   "author": "skillre",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "dsh": "^0.4.0-alpha.1"
   },
   "packageManager": "npm@11.12.1",
   "main": "lib/index.js",
@@ -85,18 +85,19 @@
     "build:client": "node scripts/build-client.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0"
+    "@deepseek-ai/cordis": "~4.2.2-alpha.3"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.2-alpha.3",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^24.13.3",
-    "@types/react": "~18.3.31",
+    "@types/react": "~19.3",
+    "@types/react-dom": "~19.3",
     "esbuild": "^0.25.0",
     "jsdom": "^25.0.1",
     "publint": "^0.3.24",
-    "react": "18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "5.9.3",
     "vitest": "^4.1.8"
   },

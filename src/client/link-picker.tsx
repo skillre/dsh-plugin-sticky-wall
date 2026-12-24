@@ -9,6 +9,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { JSX } from 'react'
 import type { Note } from '../types.js'
 import { plainTextSummary } from './markdown.jsx'
 import { SWATCHES } from './styles.js'

@@ -36,6 +36,7 @@
  */
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { JSX } from 'react'
 import { CENTRE_RESERVE, LIMITS, WIDTH_PX, edgeKey, type CentreReserve, type Link, type Note, type NoteColor, type NoteLayout, type NotePatch, type NoteWidth, type WallCounts } from '../types.js'
 import type { ClientApi } from './api.js'
 import { ActionError } from './api.js'
@@ -1386,6 +1387,10 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     }
     setDraftError('')
     setDraftStatus('saving')
+    // Fence the save synchronously: `mutate` flips `inFlight` only when its
+    // queued microtask starts, which is too late to stop a second keydown in
+    // the same tick from queueing a duplicate create/update.
+    inFlight.current = true
     await mutate(async () => {
       const tags = parseTags(draft.tags)
       if (draft.id === null) {
@@ -1915,18 +1920,6 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
     applyCamera()
   }, [applyCamera, stopTween])
 
-  /**
-   * A wall that just went from empty to populated must open on its middle.
-   *
-   * The tick forces the camera layout effect to run once more after the canvas
-   * has actually mounted: the first centre request happens while the viewport
-   * still has no size, so it would otherwise leave the wall in a corner.
-   */
-  useEffect(() => {
-    if (hasNotes) centreRequest.current = true
-    setViewportTick((value) => value + 1)
-  }, [hasNotes, view])
-
   /** Zoom, keeping the world point under `anchor` fixed. */
   const zoomTo = useCallback((next: number, anchor?: { x: number; y: number }): void => {
     const viewport = viewportRefCurrent.current
@@ -2319,14 +2312,22 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
    * leave the nodes showing a stale transform.
    */
   useLayoutEffect(() => {
-    if (view !== 'canvas') return
+    if (view !== 'canvas') {
+      // Returning to the canvas refits it, matching the old passive-effect tick
+      // without letting a post-paint reset race a user's first zoom click.
+      centreRequest.current = true
+      return
+    }
+    // The loading commit has no canvas node yet; keep the initial centre request
+    // pending until the canvas commits in the same layout pass as its refs.
+    if (viewportRefCurrent.current === null) return
     if (centreRequest.current) {
       centreRequest.current = false
       fitWall()
       return
     }
     applyCamera()
-  }, [applyCamera, fitWall, view, viewportTick])
+  }, [applyCamera, fitWall, view, viewportTick, hasNotes])
 
   /**
    * Begin dragging a relation out of a card.
@@ -3043,11 +3044,11 @@ export function WallPage({ api, locale, t }: WallPageProps): JSX.Element {
             <span className="skw-dock-divider" aria-hidden="true" />
             <div className="skw-dock-zoom" role="group" aria-label={t('zoomLabel')}>
               <button className="skw-camera-btn" type="button" aria-label={t('zoomOut')} title={t('zoomOut')}
-                onClick={() => zoomTo(zoom - 0.15)}>−</button>
+                onClick={() => zoomTo(camera.current.zoom - 0.15)}>−</button>
               <button className="skw-camera-value" type="button" aria-label={t('zoomReset')} title={t('zoomReset')}
                 onClick={resetView}>{Math.round(zoom * 100)}%</button>
               <button className="skw-camera-btn" type="button" aria-label={t('zoomIn')} title={t('zoomIn')}
-                onClick={() => zoomTo(zoom + 0.15)}>+</button>
+                onClick={() => zoomTo(camera.current.zoom + 0.15)}>+</button>
               <button className="skw-camera-btn" type="button" aria-label={t('arrange')} title={t('arrange')}
                 disabled={busy || visible.length === 0} onClick={() => void tidyWall()}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">

@@ -42,7 +42,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
+import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 
 /** The two locales the wall ships. */
 export type EditorLocale = 'zh' | 'en'

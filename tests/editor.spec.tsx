@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
+import type { JSX } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EDITOR_CSS, MarkdownEditor, TOOLBAR_KEYS, indentLevelOf } from '../src/client/editor.jsx'
 import { en, textOf, zh } from '../src/client/text.js'

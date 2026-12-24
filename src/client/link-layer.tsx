@@ -20,6 +20,7 @@
  */
 
 import { useMemo } from 'react'
+import type { JSX } from 'react'
 import { edgeKey, type Link } from '../types.js'
 import { linkBounds, linkGeometry, type EdgeBox, type LinkGeometry } from './edges.js'
 

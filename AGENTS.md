@@ -5,7 +5,7 @@
 - GitHub: `skillre/dsh-plugin-sticky-wall`
 - npm: `@skillre/dsh-plugin-sticky-wall`
 - Row ID: `skillre-sticky-wall`
-- Generated against DSH `0.2.2-rc.5` on `2026-12-03`
+- Migrated to DSH `0.4.0-alpha.1` on `2026-12-24`
 
 ## How this plugin is built
 

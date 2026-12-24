@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.1
+
+### Patch Changes
+
+- Migrate the plugin to DSH `0.4.0-alpha.1` and React 19.
+
+  **Why.** DSH `0.4.0-alpha.1` refuses plugins whose `engines.dsh` excludes it, and the Web client now supplies React 19. The old `>=0.2.2-rc.1 <0.3.0` requirement rejected the current runtime.
+
+  **What changed.** Raise `engines.dsh` to `^0.4.0-alpha.1`, align the Cordis peer and development dependency with `4.2.2-alpha.3`, and move React development and type dependencies to 19.3, updating client components and tests to import the `JSX` namespace from `react`. React 19's scheduling also exposed and this release fixes three latent issues: same-tick duplicate saves now cross a synchronous fence, initial camera framing runs in the layout effect instead of a racing passive tick (and zoom buttons read the live camera zoom), and negative-zero layout rotations normalize to `0`. README and AGENTS compatibility notes were updated. Verified with `npm run check` (638 tests), an isolated DSH `0.4.0-alpha.1` Host API mount, and 68/68 real-browser UI checks. Note data and protocol are unchanged.
+
 ## 0.15.0
 
 ### Minor Changes

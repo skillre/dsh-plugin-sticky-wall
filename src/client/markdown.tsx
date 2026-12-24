@@ -8,7 +8,7 @@
  * purpose; this is a note wall, not a web page.
  */
 
-import type { ReactNode } from 'react'
+import type { JSX, ReactNode } from 'react'
 import { parseBlocks, safeHref, type Block } from '../markdown-parse.js'
 
 export { parseBlocks, plainTextSummary, safeHref } from '../markdown-parse.js'
